@@ -14,6 +14,8 @@
     <temporal.version>1.31.0</temporal.version>
     <grpc.version>1.58.1</grpc.version>
     <protobuf.version>3.25.7</protobuf.version>
+    <postgresql.version>42.7.10</postgresql.version>
+    <flywaydb.version>12.11.0</flywaydb.version>
   </properties>
 
   <dependencies>
@@ -78,6 +80,28 @@
       <version>6.0.53</version>
       <scope>provided</scope>
     </dependency>
+
+    <!-- PostgreSQL Driver -->
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <version>${postgresql.version}</version>
+    </dependency>
+
+    <!-- Flyway DB -->
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+      <version>${flywaydb.version}</version>
+    </dependency>
+
+    <!-- Flyway's Postgres Support -->
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+      <version>${flywaydb.version}</version>
+    </dependency>
+    
   </dependencies>
 
   <build>
