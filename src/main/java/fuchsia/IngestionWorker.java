@@ -7,6 +7,7 @@ import io.temporal.worker.WorkerFactory;
 
 public class IngestionWorker {
     public static void main(String[] args) {
+        Database.migrate(Database.fromEnvironment());
         WorkflowServiceStubs service = Shared.connect();
         WorkflowClient client = WorkflowClient.newInstance(service);
         WorkerFactory factory = WorkerFactory.newInstance(client);

@@ -21,4 +21,4 @@ CREATE TABLE qa_entries (
     process_status  TEXT            NOT NULL DEFAULT 'unprocessed' CHECK (process_status IN ('unprocessed', 'processed')),
     created_at      TIMESTAMPTZ     NOT NULL DEFAULT now()
 );
-CREATE INDEX qa_entries_document_id_dix ON qa_entries (document_id);
+CREATE INDEX qa_entries_document_id_idx ON qa_entries (document_id);
