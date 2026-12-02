@@ -27,13 +27,17 @@ services:
   worker:
     build: .
     image: fuchsia-ai-chatbot:latest
+    env_file: .env
     environment:
       TEMPORAL_ADDRESS: temporal:7233
+      DB_HOST: postgres
     volumes:
       - ./folder1:/app/folder1
       - ./folder2:/app/folder2
     depends_on:
       temporal:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 
