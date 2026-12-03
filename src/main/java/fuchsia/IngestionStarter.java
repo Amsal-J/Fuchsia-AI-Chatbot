@@ -21,8 +21,7 @@ public class IngestionStarter {
         try {
             WorkflowExecution execution = WorkflowClient.start(
                 workflow::sync,
-                Shared.SOURCE_DIR, Shared.DEST_DIR,
-                Shared.POLLING_INTERVAL, Shared.LOOPS_BEFORE_RESET);
+                Shared.SOURCE_DIR, Shared.POLLING_INTERVAL, Shared.LOOPS_BEFORE_RESET);
 
             System.out.printf("Started ingestion sync. WorkflowId=%s RunId=%s%n", execution.getWorkflowId(), execution.getRunId());
         } catch (WorkflowExecutionAlreadyStarted e) {
