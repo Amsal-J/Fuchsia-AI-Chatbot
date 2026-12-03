@@ -25,16 +25,16 @@ public class IngestionWorkflowImpl implements IngestionWorkflow {
             .build());
 
     @Override
-    public void sync(String sourceDir, String destDir, int pollingInterval, int loopsBeforeReset) {
+    public void sync(String sourceDir, int pollingInterval, int loopsBeforeReset) {
         for (int i = 0; i < loopsBeforeReset; i++) {
             try {
-                List<String> newFiles = activities.findNewFiles(sourceDir, destDir);
+                List<String> newFiles = activities.findNewFiles(sourceDir);
 
                 for (String fileName : newFiles) {
                     try {
-                        activities.copyFile(sourceDir, destDir, fileName);
+                        activities.storeFile(sourceDir, fileName);
                     } catch (ActivityFailure e) {
-                        log.warn("Could not copy {} after retries; will try again next poll", fileName);
+                        log.warn("Could not store {} after retries; will try again next poll", fileName);
                     }
                 }
             } catch (ActivityFailure e) {
@@ -42,6 +42,6 @@ public class IngestionWorkflowImpl implements IngestionWorkflow {
             }
             Workflow.sleep(Duration.ofSeconds(pollingInterval));
         }
-        Workflow.continueAsNew(sourceDir, destDir, pollingInterval, loopsBeforeReset);
+        Workflow.continueAsNew(sourceDir, pollingInterval, loopsBeforeReset);
     }
 }

@@ -7,5 +7,5 @@ import io.temporal.workflow.WorkflowMethod;
 public interface IngestionWorkflow {
 
     @WorkflowMethod
-    void sync(String sourceDir, String destDir, int pollingInterval, int loopsBeforeReset);
+    void sync(String sourceDir, int pollingInterval, int loopsBeforeReset);
 }
