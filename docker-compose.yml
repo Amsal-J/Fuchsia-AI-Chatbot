@@ -33,7 +33,6 @@ services:
       DB_HOST: postgres
     volumes:
       - ./folder1:/app/folder1
-      - ./folder2:/app/folder2
     depends_on:
       temporal:
         condition: service_healthy
