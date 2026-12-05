@@ -20,6 +20,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.sql.SQLException;
 
 /** Checks that files uploaded through gRPC are exactly what the Temporal sync expects. */
 class IngestionHandoffTest {
@@ -28,16 +29,16 @@ class IngestionHandoffTest {
     Path tempDir;
 
     private Path folder1;
-    private Path folder2;
     private Server server;
     private ManagedChannel channel;
     private FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub;
-    private final IngestionActivitiesImpl activities = new IngestionActivitiesImpl();
+    private final IngestionActivitiesImpl activities = new IngestionActivitiesImpl(TestDatabase.dataSource());
 
     @BeforeEach
-    void setUp() throws IOException {
+    void setUp() throws IOException, SQLException {
+        TestDatabase.clear();
+
         folder1 = Files.createDirectory(tempDir.resolve("folder1"));
-        folder2 = Files.createDirectory(tempDir.resolve("folder2"));
 
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
@@ -62,11 +63,11 @@ class IngestionHandoffTest {
     }
 
     private List<String> scan() {
-        return activities.findNewFiles(folder1.toString(), folder2.toString());
+        return activities.findNewFiles(folder1.toString());
     }
 
     @Test
-    void uploadedFile_isFoundBySync_andCopiedWithIdenticalBytes() throws IOException {
+    void uploadedFile_isFoundBySync_andStoredWithIdenticalBytes() throws IOException, SQLException {
         byte[] content = new byte[100_000];
         new Random(7).nextBytes(content);
 
@@ -74,9 +75,10 @@ class IngestionHandoffTest {
 
         assertEquals(List.of("report.pdf"), scan());   // the sync sees it
 
-        activities.copyFile(folder1.toString(), folder2.toString(), "report.pdf");   // folder1 → folder2
+        activities.storeFile(folder1.toString(), "report.pdf");   // folder1 → database
 
-        assertArrayEquals(content, Files.readAllBytes(folder2.resolve("report.pdf")));
+        byte[] stored = (byte[]) TestDatabase.query("SELECT content FROM documents WHERE filename = ?", "report.pdf").get(0).get(0);
+        assertArrayEquals(content, stored);
         assertTrue(scan().isEmpty(), "once synced, the file should not be found again");
     }
 

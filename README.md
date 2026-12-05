@@ -159,11 +159,12 @@ This removes only the OS-specific files. The next build downloads the right vers
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
 The suite (82 tests) covers:
-- **Temporal activities**: scanning `folder1`, copying to `folder2`, skipping hidden files and duplicates
+- **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts
 - **gRPC service**: uploads, rejections, concurrent uploads, disk failures (uses an in-process gRPC server)
 - **gRPC server**: start/stop, port handling, the 4 MB message limit
 - **gRPC client**: success and failure results, client-side size check
-- **Handoff**: files uploaded via gRPC are found and copied by the Temporal sync
+- **Handoff**: files uploaded via gRPC are found and stored by the Temporal sync
 - **Web server**: serving the page, forwarding uploads to gRPC, and turning gRPC errors (duplicate, invalid name, empty, too large, server down) into HTTP errors the page shows in red
+- **Database**: the tables and every rule in them (DatabaseTest), against a throwaway Postgres started by Testcontainers. Docker must be running.
