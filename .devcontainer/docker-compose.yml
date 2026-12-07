@@ -32,6 +32,7 @@ services:
     environment:
       TEMPORAL_ADDRESS: temporal:7233
       DB_HOST: postgres
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
     command: sleep infinity
     depends_on:
       temporal:

@@ -5,58 +5,138 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import io.temporal.failure.ApplicationFailure;
+import java.net.URLConnection;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.Set;
+import javax.sql.DataSource;
 
 public class IngestionActivitiesImpl implements IngestionActivities {
 
     private static final Logger log = LoggerFactory.getLogger(IngestionActivitiesImpl.class);
 
+    private final DataSource dataSource;
+
+    static final String UNKNOWN_TYPE = "application/octet-stream";
+
+    public IngestionActivitiesImpl(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    private Set<String> alreadyStored(List<String> names) throws SQLException {
+        Set<String> found = new HashSet<>();
+        if (names.isEmpty()) {
+            return found;
+        }
+
+        String sql = "SELECT filename FROM documents WHERE filename = ANY(?)";
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("text", names.toArray()));
+
+            try (ResultSet results = statement.executeQuery()) {
+                while (results.next()) {
+                    found.add(results.getString("filename"));
+                }
+            }
+        }
+        return found;
+    }
+
     @Override
-    public List<String> findNewFiles(String sourceDir, String destDir) {
+    public List<String> findNewFiles(String sourceDir) {
         Path source = Paths.get(sourceDir);
-        Path dest = Paths.get(destDir);
 
         try (Stream<Path> files = Files.list(source)) {
-            List<String> newFiles = files
+            List<String> names = files
                     .filter(Files::isRegularFile)
                     .map(p -> p.getFileName().toString())
                     .filter(name -> !name.startsWith("."))
-                    .filter(name -> !Files.exists(dest.resolve(name)))
                     .sorted()
+                    .toList();
+
+            Set<String> stored = alreadyStored(names);
+            List<String> newFiles = names.stream()
+                    .filter(name -> !stored.contains(name))
                     .toList();
 
             log.info("Found {} new file(s): {}", newFiles.size(), newFiles);
             return newFiles;
-        } catch (IOException e) {
+        } catch (IOException | SQLException e) {
             throw Activity.wrap(e);
         }
     }
 
-    @Override
-    public void copyFile(String sourceDir, String destDir, String fileName) {
-        Path source = Paths.get(sourceDir, fileName);
-        Path target = Paths.get(destDir, fileName);
-        Path temp = Paths.get(destDir, "." + fileName + ".part");
-
-        if (Files.exists(target)) {
-            log.info("Skipping {} (already in {})", fileName, destDir);
-            return;
+    static String sha256(byte[] content) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hashBytes = digest.digest(content);
+            return HexFormat.of().formatHex(hashBytes);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 not available", e);
         }
+    }
 
-        if (!Files.exists(source)) {
+    static String contentTypeOf(Path file) throws IOException {
+        String type = Files.probeContentType(file);
+        if (type == null) {
+            type = URLConnection.guessContentTypeFromName(file.getFileName().toString());
+        }
+        if (type == null) {
+            type = UNKNOWN_TYPE;
+        }
+        return type;
+    }
+
+    @Override
+    public void storeFile(String sourceDir, String fileName) {
+        Path file = Paths.get(sourceDir, fileName);
+
+        if (!Files.exists(file)) {
             log.info("Skipping {} (no longer in {})", fileName, sourceDir);
             return;
         }
 
         try {
-            Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
-            log.info("Copied {} -> {}", source, target);
-        } catch (IOException e) {
+            byte[] content = Files.readAllBytes(file);
+
+            if (content.length == 0) {
+                throw ApplicationFailure.newNonRetryableFailure(fileName + " is empty", "EmptyFile");
+            }
+
+            String sql = "INSERT INTO documents (filename, content, size_bytes, sha256, content_type) "
+                        + "VALUES (?, ?, ?, ?, ?) ON CONFLICT (filename) DO NOTHING";
+
+            try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
+
+                statement.setString(1, fileName);
+                statement.setBytes(2, content);
+                statement.setLong(3, content.length);
+                statement.setString(4, sha256(content));
+                statement.setString(5, contentTypeOf(file));
+
+                int rows = statement.executeUpdate();
+
+                if (rows == 1) {
+                    log.info("Stored {} in the database", fileName);
+                }
+                else {
+                    log.info("Skipping {} (already in the database)", fileName);
+                }
+            }
+        } catch (IOException | SQLException e) {
             throw Activity.wrap(e);
         }
     }

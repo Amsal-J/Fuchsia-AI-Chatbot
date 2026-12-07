@@ -8,7 +8,7 @@ RUN mvn -B dependency:go-offline
 
 # Copy the code and build it
 COPY src ./src
-RUN mvn -B  package -DskipTests \
+RUN mvn -B  package -Dmaven.test.skip=true \
 && mvn -B dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/lib
 
 # ------------ Stage 2: Run ------------

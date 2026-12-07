@@ -1,18 +1,18 @@
 # Fuchsia AI Chatbot
 
-Ingestion service for the Fuchsia AI chatbot (currently: Temporal workflow that polls folder1 and copies new files to folder2).
+Ingestion service for the Fuchsia AI chatbot (currently: Temporal workflow that polls folder1 and stores new files in the documents table).
 Containerized using Docker and through VSCode's Dev Container Extension.
 
 ## Architecture
 
 ```
-browser ──HTTP :8080──▶ web server ──gRPC :50051──▶ gRPC server ──▶ folder1 ──Temporal sync──▶ folder2
+browser ──HTTP :8080──▶ web server ──gRPC :50051──▶ gRPC server ──▶ folder1 ──Temporal sync──▶ PostgreSQL (documents)
                          test client ──gRPC :50051──┘
 ```
 
 - **Web UI** (`fuchsia.WebServer`): serves the client upload page at http://localhost:8080 and forwards each uploaded file to the gRPC server with the same `UploadFile` call the test client uses. Browsers can't speak to the gRPC server directly, so this server translates between the two. The page files live in `src/main/resources/static/`.
 - **gRPC server** (`fuchsia.FileIngestionServer`): accepts file uploads and writes them to `folder1`. Rejects invalid filenames (path separators, leading `.`), empty files, duplicates, and files over ~4 MB.
-- **Temporal worker** (`fuchsia.IngestionWorker`): polls `folder1` every 60s and copies new files to `folder2`.
+- **Temporal worker** (`fuchsia.IngestionWorker`): polls `folder1` every 60s and stores new files in the `documents` table.
 - **Test client** (`fuchsia.FileIngestionClient`): uploads files to the gRPC server. Will be replaced by the email inbox in a later phase.
 
 The gRPC server and the Temporal sync are independent: they only share `folder1`. Either can run without the other.
@@ -31,7 +31,7 @@ cd fuchsia-ai-chatbot
 docker compose up --build
 ```
 
-- Drop files into `folder1/`. They're copied to `folder2/` on the next poll (every 60s).
+- Drop files into `folder1/`. They're stored in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll (every 60s).
 - Temporal Web UI: http://localhost:8233
 - Web UI: http://localhost:8080 (starts automatically with `docker compose up`)
 - gRPC server: `localhost:50051` (starts automatically with `docker compose up`)
@@ -49,7 +49,7 @@ docker compose run --rm client /outbox/some-file.pdf
 
 - Put files you want to send in `outbox/`, then pass their path as `/outbox/<filename>`.
 - The client prints `OK` or `FAIL` with the reason for each file. You can pass several files at once.
-- Uploaded files land in `folder1/`, then the Temporal sync copies them to `folder2/` on the next poll.
+- Uploaded files land in `folder1/`, then the Temporal sync stores them in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll.
 
 ## Quick start **WITHOUT** Docker Locally
 
@@ -159,11 +159,12 @@ This removes only the OS-specific files. The next build downloads the right vers
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
 The suite (82 tests) covers:
-- **Temporal activities**: scanning `folder1`, copying to `folder2`, skipping hidden files and duplicates
+- **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts
 - **gRPC service**: uploads, rejections, concurrent uploads, disk failures (uses an in-process gRPC server)
 - **gRPC server**: start/stop, port handling, the 4 MB message limit
 - **gRPC client**: success and failure results, client-side size check
-- **Handoff**: files uploaded via gRPC are found and copied by the Temporal sync
+- **Handoff**: files uploaded via gRPC are found and stored by the Temporal sync
 - **Web server**: serving the page, forwarding uploads to gRPC, and turning gRPC errors (duplicate, invalid name, empty, too large, server down) into HTTP errors the page shows in red
+- **Database**: the tables and every rule in them (DatabaseTest), against a throwaway Postgres started by Testcontainers. Docker must be running.

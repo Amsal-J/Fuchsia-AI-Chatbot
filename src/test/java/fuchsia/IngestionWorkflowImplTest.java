@@ -37,16 +37,16 @@ class IngestionWorkflowImplTest {
         // Controls (set by each test)
         final Set<String> folder1 = ConcurrentHashMap.newKeySet();
         final AtomicInteger scanFailuresRemaining = new AtomicInteger(0);
-        final Set<String> filesThatFailToCopy = ConcurrentHashMap.newKeySet();
+        final Set<String> filesThatFailToStore = ConcurrentHashMap.newKeySet();
 
         // Recordings (checked by each test)
         final Set<String> scanIds = ConcurrentHashMap.newKeySet();   // one per poll, even if re-run
         final AtomicInteger scanExecutions = new AtomicInteger(0);    // every run, including repeats
-        final List<String> copyAttempts = new CopyOnWriteArrayList<>();
-        final CopyOnWriteArrayList<String> copied = new CopyOnWriteArrayList<>(); // acts as folder2
+        final List<String> storeAttempts = new CopyOnWriteArrayList<>();
+        final CopyOnWriteArrayList<String> stored = new CopyOnWriteArrayList<>(); // acts as folder2
 
         @Override
-        public List<String> findNewFiles(String sourceDir, String destDir) {
+        public List<String> findNewFiles(String sourceDir) {
             ActivityInfo info = Activity.getExecutionContext().getInfo();
             scanIds.add(info.getRunId() + ":" + info.getActivityId());
             scanExecutions.incrementAndGet();
@@ -54,16 +54,16 @@ class IngestionWorkflowImplTest {
             if (scanFailuresRemaining.getAndDecrement() > 0) {
                 throw new RuntimeException("simulated scan failure");
             }
-            return folder1.stream().filter(f -> !copied.contains(f)).sorted().toList();
+            return folder1.stream().filter(f -> !stored.contains(f)).sorted().toList();
         }
 
         @Override
-        public void copyFile(String sourceDir, String destDir, String fileName) {
-            copyAttempts.add(fileName);
-            if (filesThatFailToCopy.contains(fileName)) {
-                throw new RuntimeException("simulated copy failure: " + fileName);
+        public void storeFile(String sourceDir, String fileName) {
+            storeAttempts.add(fileName);
+            if (filesThatFailToStore.contains(fileName)) {
+                throw new RuntimeException("simulated store failure: " + fileName);
             }
-            copied.addIfAbsent(fileName);   // safe to repeat, like the real copyFile
+            stored.addIfAbsent(fileName);   // safe to repeat, like the real copyFile
         }
     }
 
@@ -97,7 +97,7 @@ class IngestionWorkflowImplTest {
                         .setWorkflowId("test-fuchsia-ingestion")
                         .build());
 
-        WorkflowClient.start(workflow::sync, "folder1", "folder2", pollSeconds, loopsBeforeReset);
+        WorkflowClient.start(workflow::sync, "folder1", pollSeconds, loopsBeforeReset);
     }
 
     private void sleepUntil(BooleanSupplier condition, Duration max) {
@@ -113,13 +113,13 @@ class IngestionWorkflowImplTest {
     // ---------- tests ----------
 
     @Test
-    void copiesEveryFileTheScanFinds() {
+    void storesEveryFileTheScanFinds() {
         fake.folder1.addAll(List.of("a.txt", "b.txt"));
 
         startWorkflow(60, 100);
-        sleepUntil(() -> fake.copied.size() == 2, Duration.ofSeconds(30));
+        sleepUntil(() -> fake.stored.size() == 2, Duration.ofSeconds(30));
 
-        assertEquals(List.of("a.txt", "b.txt"), fake.copied);
+        assertEquals(List.of("a.txt", "b.txt"), fake.stored);
     }
 
     @Test
@@ -138,23 +138,23 @@ class IngestionWorkflowImplTest {
     }
 
     @Test
-    void doesNotCopyAnything_whenFolder1IsEmpty() {
+    void doesNotStoreAnything_whenFolder1IsEmpty() {
         startWorkflow(60, 100);
         testEnv.sleep(Duration.ofMinutes(3));
 
-        assertTrue(fake.copyAttempts.isEmpty());
+        assertTrue(fake.storeAttempts.isEmpty());
     }
 
     @Test
     void oneFailingFile_doesNotStopTheOthers() {
         fake.folder1.addAll(List.of("a.txt", "bad.txt", "c.txt"));
-        fake.filesThatFailToCopy.add("bad.txt");
+        fake.filesThatFailToStore.add("bad.txt");
 
         startWorkflow(60, 100);
-        sleepUntil(() -> fake.copied.size() == 2, Duration.ofMinutes(3));
+        sleepUntil(() -> fake.stored.size() == 2, Duration.ofMinutes(3));
 
-        assertEquals(List.of("a.txt", "c.txt"), fake.copied);
-        assertTrue(Collections.frequency(fake.copyAttempts, "bad.txt") >= 5,
+        assertEquals(List.of("a.txt", "c.txt"), fake.stored);
+        assertTrue(Collections.frequency(fake.storeAttempts, "bad.txt") >= 5,
                 "bad.txt should be retried at least 5 times (MaximumAttempts)");
     }
 
@@ -164,9 +164,9 @@ class IngestionWorkflowImplTest {
         fake.scanFailuresRemaining.set(5);   // the whole first scan fails (all 5 attempts)
 
         startWorkflow(60, 100);
-        sleepUntil(() -> !fake.copied.isEmpty(), Duration.ofMinutes(15));
+        sleepUntil(() -> !fake.stored.isEmpty(), Duration.ofMinutes(15));
 
-        assertEquals(List.of("a.txt"), fake.copied,
+        assertEquals(List.of("a.txt"), fake.stored,
                 "polls: " + fake.scanIds.size() + ", scan runs: " + fake.scanExecutions.get());
     }
 
