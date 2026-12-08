@@ -2,6 +2,7 @@ package fuchsia;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -19,13 +20,13 @@ import java.util.Random;
 
 class IngestionActivitiesImplTest {
 
-    @TempDir 
+    @TempDir
     Path tempDir;
 
     private Path folder1;
     private IngestionActivitiesImpl activities;
 
-    @BeforeEach 
+    @BeforeEach
     void setUp() throws IOException, SQLException {
         TestDatabase.clear();
         folder1 = Files.createDirectory(tempDir.resolve("folder1"));
@@ -44,12 +45,12 @@ class IngestionActivitiesImplTest {
 
     // -------------- findNewFiles --------------
 
-    @Test 
+    @Test
     void findNewFiles_returnsEmptyList_whenFolder1IsEmpty() {
         assertTrue(findNew().isEmpty());
     }
 
-    @Test 
+    @Test
     void findNewFiles_returnsFilesThatAreOnlyInFolder1() throws IOException {
         createFile(folder1, "a.txt", "A");
         createFile(folder1, "b.txt", "B");
@@ -57,7 +58,7 @@ class IngestionActivitiesImplTest {
         assertEquals(List.of("a.txt", "b.txt"), findNew());
     }
 
-    @Test 
+    @Test
     void findNewFiles_skipsFilesAlreadyInTheDatabase() throws IOException, SQLException {
         createFile(folder1, "a.txt", "A");
         createFile(folder1, "b.txt", "B");
@@ -74,7 +75,7 @@ class IngestionActivitiesImplTest {
         assertEquals(List.of("visible.txt"), findNew());
     }
 
-    @Test 
+    @Test
     void findNewFiles_skipsSubfolders() throws IOException {
         Files.createDirectory(folder1.resolve("subfolder"));
         createFile(folder1, "file.txt", "hi");
@@ -82,7 +83,7 @@ class IngestionActivitiesImplTest {
         assertEquals(List.of("file.txt"), findNew());
     }
 
-    @Test 
+    @Test
     void findNewFiles_returnsNamesInAlphabeticalOrder() throws IOException {
         createFile(folder1, "c.txt", "C");
         createFile(folder1, "a.txt", "A");
@@ -91,7 +92,7 @@ class IngestionActivitiesImplTest {
         assertEquals(List.of("a.txt", "b.txt", "c.txt"), findNew());
     }
 
-    @Test 
+    @Test
     void findNewFiles_throws_whenFolder1DoesNotExist() {
         String missing = tempDir.resolve("does-not-exist").toString();
 
@@ -103,14 +104,17 @@ class IngestionActivitiesImplTest {
     /** sha256 of the text "hello" */
     private static final String HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
-    /** filename, content, size_bytes, sha256, content_type, scan_status for every stored row. */
+    /**
+     * filename, content, size_bytes, sha256, content_type, scan_status for every
+     * stored row.
+     */
     private List<List<Object>> storedRows() throws SQLException {
         return TestDatabase.query("SELECT filename, content, size_bytes, sha256, content_type, scan_status "
                 + "FROM documents ORDER BY filename");
     }
 
     @Test
-    void storeFile_savesTheFileAndItsDetails_andKeepsTheOriginal() throws IOException, SQLException {
+    void storeFile_savesTheFileAndItsDetails_andRemovesItFromFolder1() throws IOException, SQLException {
         createFile(folder1, "a.txt", "hello");
 
         activities.storeFile(folder1.toString(), "a.txt");
@@ -124,7 +128,7 @@ class IngestionActivitiesImplTest {
         assertEquals(HELLO_SHA256, row.get(3));
         assertEquals("text/plain", row.get(4));
         assertEquals("unscanned", row.get(5));
-        assertTrue(Files.exists(folder1.resolve("a.txt")), "original should still be in folder1");
+        assertFalse(Files.exists(folder1.resolve("a.txt")), "file should be removed from folder1 once stored");
     }
 
     @Test
@@ -139,16 +143,28 @@ class IngestionActivitiesImplTest {
     }
 
     @Test
-    void storeFile_twice_keepsOneRowWithTheFirstVersion() throws IOException, SQLException {
+    void storeFile_twice_keepsOneRowWithTheFirstVersion_andStillRemovesTheFile() throws IOException, SQLException {
         createFile(folder1, "a.txt", "first");
         activities.storeFile(folder1.toString(), "a.txt");
 
-        createFile(folder1, "a.txt", "second");              // same name, different content
-        activities.storeFile(folder1.toString(), "a.txt");   // e.g. a Temporal retry
+        createFile(folder1, "a.txt", "second"); // same name, different content
+        activities.storeFile(folder1.toString(), "a.txt"); // e.g. a Temporal retry
 
         List<List<Object>> rows = storedRows();
         assertEquals(1, rows.size());
         assertArrayEquals("first".getBytes(), (byte[]) rows.get(0).get(1));
+        assertFalse(Files.exists(folder1.resolve("a.txt")), "a retry should still clean up folder1");
+    }
+
+    @Test
+    void storeFile_onlyRemovesTheFileItStored() throws IOException {
+        createFile(folder1, "a.txt", "A");
+        createFile(folder1, "b.txt", "B");
+
+        activities.storeFile(folder1.toString(), "a.txt");
+
+        assertFalse(Files.exists(folder1.resolve("a.txt")));
+        assertTrue(Files.exists(folder1.resolve("b.txt")), "other files must be left alone");
     }
 
     @Test
@@ -166,6 +182,7 @@ class IngestionActivitiesImplTest {
 
         assertTrue(failure.isNonRetryable());
         assertTrue(storedRows().isEmpty());
+        assertTrue(Files.exists(folder1.resolve("empty.txt")), "a rejected file is not deleted");
     }
 
     // -------------- sha256 and contentTypeOf --------------
