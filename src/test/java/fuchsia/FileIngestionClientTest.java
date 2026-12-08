@@ -2,6 +2,8 @@ package fuchsia;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static fuchsia.TestNames.*;
+
 import fuchsia.FileIngestionClient.UploadResult;
 import fuchsia.grpc.FileIngestionServiceGrpc;
 import io.grpc.ManagedChannel;
@@ -37,7 +39,7 @@ class FileIngestionClientTest {
 
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
-                .addService(new FileIngestionServiceImpl(folder1))
+                .addService(new FileIngestionServiceImpl(folder1, () -> FIXED_TIME))
                 .build()
                 .start();
         channel = InProcessChannelBuilder.forName(name).build();
@@ -74,8 +76,8 @@ class FileIngestionClientTest {
 
         assertTrue(result.success(), result.toString());
         assertEquals("hello.txt", result.filename());
-        assertEquals("Saved hello.txt", result.detail());
-        assertEquals("hi", Files.readString(folder1.resolve("hello.txt")));
+        assertEquals("Saved " + stored("hello.txt"), result.detail());
+        assertEquals("hi", Files.readString(folder1.resolve(stored("hello.txt"))));
     }
 
     @Test
@@ -84,7 +86,7 @@ class FileIngestionClientTest {
 
         FileIngestionClient.upload(stub, file);
 
-        assertEquals(List.of("report.txt"), namesIn(folder1));
+        assertEquals(List.of(stored("report.txt")), namesIn(folder1));
     }
 
     @Test
@@ -101,7 +103,7 @@ class FileIngestionClientTest {
     // ---------- failures ----------
 
     @Test
-    void duplicate_returnsAlreadyExistsFailure() throws IOException {
+    void sameNameInSameMillisecond_returnsAlreadyExistsFailure() throws IOException {
         Path file = createSourceFile("a.txt", "x".getBytes());
         FileIngestionClient.upload(stub, file);
 

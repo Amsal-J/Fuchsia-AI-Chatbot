@@ -2,6 +2,8 @@ package fuchsia;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static fuchsia.TestNames.*;
+
 import com.sun.net.httpserver.HttpServer;
 import fuchsia.grpc.FileIngestionServiceGrpc;
 import io.grpc.ManagedChannel;
@@ -26,7 +28,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Runs the real web server on a free port, pointed at an in-process gRPC server,
+ * Runs the real web server on a free port, pointed at an in-process gRPC
+ * server,
  * and talks to it over HTTP the same way the page does.
  */
 class WebServerTest {
@@ -47,7 +50,7 @@ class WebServerTest {
 
         String name = InProcessServerBuilder.generateName();
         grpcServer = InProcessServerBuilder.forName(name)
-                .addService(new FileIngestionServiceImpl(folder1))
+                .addService(new FileIngestionServiceImpl(folder1, () -> FIXED_TIME))
                 .build()
                 .start();
         channel = InProcessChannelBuilder.forName(name).build();
@@ -117,8 +120,8 @@ class WebServerTest {
         HttpResponse<String> response = upload("hello.txt", "hi".getBytes());
 
         assertEquals(200, response.statusCode(), response.body());
-        assertEquals("Saved hello.txt", response.body());
-        assertEquals("hi", Files.readString(folder1.resolve("hello.txt")));
+        assertEquals("Saved " + stored("hello.txt"), response.body());
+        assertEquals("hi", Files.readString(folder1.resolve(stored("hello.txt"))));
     }
 
     @Test
@@ -126,7 +129,7 @@ class WebServerTest {
         HttpResponse<String> response = upload("my résumé + notes.txt", "x".getBytes());
 
         assertEquals(200, response.statusCode(), response.body());
-        assertEquals(List.of("my résumé + notes.txt"), namesInFolder1());
+        assertEquals(List.of(stored("my résumé + notes.txt")), namesInFolder1());
     }
 
     @Test
@@ -140,14 +143,14 @@ class WebServerTest {
     // ---------- uploads that fail ----------
 
     @Test
-    void duplicate_returns409_withServerReason() throws Exception {
+    void sameNameInSameMillisecond_returns409_withServerReason() throws Exception {
         upload("a.txt", "first".getBytes());
 
         HttpResponse<String> second = upload("a.txt", "second".getBytes());
 
         assertEquals(409, second.statusCode());
         assertTrue(second.body().contains("already exists"), second.body());
-        assertEquals("first", Files.readString(folder1.resolve("a.txt")));
+        assertEquals("first", Files.readString(folder1.resolve(stored("a.txt"))));
     }
 
     @Test
