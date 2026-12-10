@@ -8,7 +8,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Checks the tables from V1__create_tables.sql and every rule in them, against a real PostgreSQL. */
+/**
+ * Checks the tables built by the db/migration files and every rule in them,
+ * against a real PostgreSQL.
+ */
 class DatabaseTest {
 
     // Postgres error codes for each kind of broken rule
@@ -26,7 +29,7 @@ class DatabaseTest {
 
     private List<String> columnsOf(String table) throws SQLException {
         return TestDatabase.query("SELECT column_name FROM information_schema.columns "
-                        + "WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position", table)
+                + "WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position", table)
                 .stream().map(row -> (String) row.get(0)).toList();
     }
 
@@ -39,8 +42,8 @@ class DatabaseTest {
     }
 
     private void insertEntry(UUID documentId) throws SQLException {
-        TestDatabase.update("INSERT INTO qa_entries (document_id, question, answer, product_id) "
-                + "VALUES (?, 'What are your hours?', '9 to 5', 'general')", documentId);
+        TestDatabase.update("INSERT INTO qa_entries (document_id, question, answer) "
+                + "VALUES (?, 'What are your hours?', '9 to 5')", documentId);
     }
 
     /** The statement must be refused by the database with this error code. */
@@ -55,14 +58,15 @@ class DatabaseTest {
     void migration_createsBothTablesWithTheExpectedColumns() throws SQLException {
         assertEquals(List.of("id", "filename", "source_type", "content", "size_bytes", "sha256",
                 "content_type", "scan_status", "uploaded_at"), columnsOf("documents"));
-        assertEquals(List.of("id", "document_id", "question", "answer", "product_id",
-                "process_status", "created_at"), columnsOf("qa_entries"));
+        assertEquals(List.of("id", "document_id", "question", "answer",
+                "process_status", "created_at"), columnsOf("qa_entries")); // product_id dropped in V2
     }
 
     @Test
     void everyColumnIsRequired() throws SQLException {
-        List<List<Object>> optional = TestDatabase.query("SELECT table_name, column_name FROM information_schema.columns "
-                + "WHERE table_name IN ('documents', 'qa_entries') AND is_nullable = 'YES'");
+        List<List<Object>> optional = TestDatabase
+                .query("SELECT table_name, column_name FROM information_schema.columns "
+                        + "WHERE table_name IN ('documents', 'qa_entries') AND is_nullable = 'YES'");
         assertTrue(optional.isEmpty(), "these columns allow empty values: " + optional);
     }
 
@@ -70,8 +74,8 @@ class DatabaseTest {
     void migration_isSafeToRunAgain() throws SQLException {
         assertDoesNotThrow(() -> Database.migrate(TestDatabase.dataSource()));
 
-        assertEquals(List.of(List.of("1", true)), TestDatabase.query(
-                "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL"));
+        assertEquals(List.of(List.of("1", true), List.of("2", true)), TestDatabase.query(
+                "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"));
     }
 
     @Test
@@ -130,24 +134,18 @@ class DatabaseTest {
 
     @Test
     void entryForADocumentThatDoesNotExist_isRejected() {
-        assertRejected(FOREIGN_KEY, "INSERT INTO qa_entries (document_id, question, answer, product_id) "
-                + "VALUES (?, 'q', 'a', 'p')", UUID.randomUUID());
+        assertRejected(FOREIGN_KEY, "INSERT INTO qa_entries (document_id, question, answer) "
+                + "VALUES (?, 'q', 'a')", UUID.randomUUID());
     }
 
     @Test
     void blankQuestionOrAnswer_isRejected() throws SQLException {
         UUID documentId = insertDocument("a.txt");
-        String sql = "INSERT INTO qa_entries (document_id, question, answer, product_id) VALUES (?, ?, ?, 'p')";
+        String sql = "INSERT INTO qa_entries (document_id, question, answer) VALUES (?, ?, ?)";
 
         assertRejected(CHECK, sql, documentId, "", "9 to 5");
         assertRejected(CHECK, sql, documentId, "   ", "9 to 5");
         assertRejected(CHECK, sql, documentId, "What are your hours?", "\n\t ");
-    }
-
-    @Test
-    void missingProductId_isRejected() throws SQLException {
-        UUID documentId = insertDocument("a.txt");
-        assertRejected(NOT_NULL, "INSERT INTO qa_entries (document_id, question, answer) VALUES (?, 'q', 'a')", documentId);
     }
 
     @Test

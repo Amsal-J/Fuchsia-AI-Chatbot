@@ -2,6 +2,8 @@ package fuchsia;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static fuchsia.TestNames.*;
+
 import com.google.protobuf.ByteString;
 import fuchsia.grpc.FileIngestionServiceGrpc;
 import fuchsia.grpc.UploadFileRequest;
@@ -22,7 +24,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.sql.SQLException;
 
-/** Checks that files uploaded through gRPC are exactly what the Temporal sync expects. */
+/**
+ * Checks that files uploaded through gRPC are exactly what the Temporal sync
+ * expects.
+ */
 class IngestionHandoffTest {
 
     @TempDir
@@ -42,7 +47,7 @@ class IngestionHandoffTest {
 
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
-                .addService(new FileIngestionServiceImpl(folder1))
+                .addService(new FileIngestionServiceImpl(folder1, () -> FIXED_TIME))
                 .build()
                 .start();
         channel = InProcessChannelBuilder.forName(name).build();
@@ -71,13 +76,15 @@ class IngestionHandoffTest {
         byte[] content = new byte[100_000];
         new Random(7).nextBytes(content);
 
-        upload("report.pdf", content);                 // gRPC → folder1
+        upload("report.pdf", content); // gRPC → folder1
 
-        assertEquals(List.of("report.pdf"), scan());   // the sync sees it
+        String name = stored("report.pdf"); // report_<timestamp>.pdf
+        assertEquals(List.of(name), scan()); // the sync sees it under its tagged name
 
-        activities.storeFile(folder1.toString(), "report.pdf");   // folder1 → database
+        activities.storeFile(folder1.toString(), name); // folder1 → database
 
-        byte[] stored = (byte[]) TestDatabase.query("SELECT content FROM documents WHERE filename = ?", "report.pdf").get(0).get(0);
+        byte[] stored = (byte[]) TestDatabase.query("SELECT content FROM documents WHERE filename = ?", name).get(0)
+                .get(0);
         assertArrayEquals(content, stored);
         assertTrue(scan().isEmpty(), "once synced, the file should not be found again");
     }

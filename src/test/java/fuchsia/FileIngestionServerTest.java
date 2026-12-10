@@ -21,10 +21,11 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.util.stream.Stream;
 
 class FileIngestionServerTest {
 
-    private static final int FOUR_MB = 4 * 1024 * 1024;   // gRPC's default max message size
+    private static final int FOUR_MB = 4 * 1024 * 1024; // gRPC's default max message size
 
     @TempDir
     Path folder1;
@@ -46,7 +47,7 @@ class FileIngestionServerTest {
 
     private Server startServer(int port, Path dir) throws IOException {
         Server server = FileIngestionServer.start(port, dir);
-        servers.add(server);   // remembered so @AfterEach always cleans it up
+        servers.add(server); // remembered so @AfterEach always cleans it up
         return server;
     }
 
@@ -66,6 +67,24 @@ class FileIngestionServerTest {
                 .build();
     }
 
+    /**
+     * The real server tags names with the current time, so find the one file
+     * instead of guessing its name.
+     */
+    private static Path onlyFileIn(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            List<Path> all = files.toList();
+            assertEquals(1, all.size(), "expected exactly one file in " + dir + ": " + all);
+            return all.get(0);
+        }
+    }
+
+    private static boolean isEmpty(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.findAny().isEmpty();
+        }
+    }
+
     // ---------- starting ----------
 
     @Test
@@ -77,7 +96,7 @@ class FileIngestionServerTest {
                 .uploadFile(request("hello.txt", "hi".getBytes(UTF_8)));
 
         assertTrue(response.getAccepted());
-        assertEquals("hi", Files.readString(folder1.resolve("hello.txt")));
+        assertEquals("hi", Files.readString(onlyFileIn(folder1)));
     }
 
     @Test
@@ -107,7 +126,7 @@ class FileIngestionServerTest {
         assertTrue(server.awaitTermination(5, TimeUnit.SECONDS), "server should stop within 5s");
         assertTrue(server.isTerminated());
 
-        Server again = startServer(port, folder1);   // the same port is free again
+        Server again = startServer(port, folder1); // the same port is free again
         assertEquals(port, again.getPort());
     }
 
@@ -128,14 +147,14 @@ class FileIngestionServerTest {
     @Test
     void fileJustUnder4MB_isAccepted() throws IOException {
         Server server = startServer(0, folder1);
-        byte[] content = new byte[FOUR_MB - 1024];   // leave room for the filename and message overhead
-        content[0] = 1;                              // non-empty
+        byte[] content = new byte[FOUR_MB - 1024]; // leave room for the filename and message overhead
+        content[0] = 1; // non-empty
 
         UploadFileResponse response = connect(server.getPort())
                 .uploadFile(request("big.bin", content));
 
         assertTrue(response.getAccepted());
-        assertEquals(content.length, Files.size(folder1.resolve("big.bin")));
+        assertEquals(content.length, Files.size(onlyFileIn(folder1)));
     }
 
     @Test
@@ -151,6 +170,6 @@ class FileIngestionServerTest {
         Status.Code code = e.getStatus().getCode();
         assertTrue(code == Status.Code.RESOURCE_EXHAUSTED || code == Status.Code.CANCELLED,
                 "expected RESOURCE_EXHAUSTED or CANCELLED but was " + code);
-        assertFalse(Files.exists(folder1.resolve("too-big.bin")));
+        assertTrue(isEmpty(folder1), "nothing should be written");
     }
 }

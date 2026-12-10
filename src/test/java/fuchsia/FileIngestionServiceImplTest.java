@@ -33,6 +33,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import static fuchsia.TestNames.*;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 class FileIngestionServiceImplTest {
 
@@ -42,6 +46,7 @@ class FileIngestionServiceImplTest {
     private Server server;
     private ManagedChannel channel;
     private FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub;
+    private Supplier<Instant> clock = () -> FIXED_TIME;
 
     // ---------- setup / teardown ----------
 
@@ -58,7 +63,7 @@ class FileIngestionServiceImplTest {
     private void startServer(Path targetDir) throws IOException {
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
-                .addService(new FileIngestionServiceImpl(targetDir))
+                .addService(new FileIngestionServiceImpl(targetDir, clock))
                 .build()
                 .start();
         channel = InProcessChannelBuilder.forName(name).build();
@@ -91,18 +96,24 @@ class FileIngestionServiceImplTest {
 
     private static byte[] randomBytes(int size) {
         byte[] bytes = new byte[size];
-        new Random(42).nextBytes(bytes);   // fixed seed = same "random" bytes every run
+        new Random(42).nextBytes(bytes); // fixed seed = same "random" bytes every run
         return bytes;
     }
 
-    /** Every file in the folder, including hidden ones (so leftover .part files show up). */
+    /**
+     * Every file in the folder, including hidden ones (so leftover .part files show
+     * up).
+     */
     private static List<String> namesIn(Path dir) throws IOException {
         try (Stream<Path> files = Files.list(dir)) {
             return files.map(p -> p.getFileName().toString()).sorted().toList();
         }
     }
 
-    /** Fires all uploads at the same moment from separate threads; returns each result code. */
+    /**
+     * Fires all uploads at the same moment from separate threads; returns each
+     * result code.
+     */
     private List<Status.Code> uploadConcurrently(List<String> filenames) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(filenames.size());
         CountDownLatch startGate = new CountDownLatch(1);
@@ -112,7 +123,7 @@ class FileIngestionServiceImplTest {
                 String name = filenames.get(i);
                 byte[] content = text("writer-" + i);
                 futures.add(pool.submit(() -> {
-                    startGate.await();               // wait for the starting gun
+                    startGate.await(); // wait for the starting gun
                     try {
                         upload(name, content);
                         return Status.Code.OK;
@@ -121,7 +132,7 @@ class FileIngestionServiceImplTest {
                     }
                 }));
             }
-            startGate.countDown();                   // fire!
+            startGate.countDown(); // fire!
             List<Status.Code> results = new ArrayList<>();
             for (Future<Status.Code> f : futures) {
                 results.add(f.get(10, TimeUnit.SECONDS));
@@ -141,32 +152,69 @@ class FileIngestionServiceImplTest {
         UploadFileResponse response = upload("data.bin", content);
 
         assertTrue(response.getAccepted());
-        assertEquals("Saved data.bin", response.getMessage());
-        assertArrayEquals(content, Files.readAllBytes(folder1.resolve("data.bin")));
+        assertEquals("Saved " + stored("data.bin"), response.getMessage());
+        assertArrayEquals(content, Files.readAllBytes(folder1.resolve(stored("data.bin"))));
     }
 
     @Test
     void upload_leavesNoTempFilesBehind() throws IOException {
         upload("a.txt", text("hello"));
 
-        assertEquals(List.of("a.txt"), namesIn(folder1));
+        assertEquals(List.of(stored("a.txt")), namesIn(folder1));
+    }
+
+    @Test
+    void savedName_isTaggedWithTheUploadTime() throws IOException {
+        upload("report.pdf", text("x"));
+
+        assertEquals(List.of("report_20261207T214012345.pdf"), namesIn(folder1));
+    }
+
+    @Test
+    void reuploadOfSameName_atDifferentTimes_isSavedAsSeparateFiles() throws Exception {
+        AtomicLong millis = new AtomicLong();
+        clock = () -> FIXED_TIME.plusMillis(millis.getAndIncrement()); // 1 ms later on every upload
+        stopServer();
+        startServer(folder1);
+
+        UploadFileResponse first = upload("a.txt", text("first"));
+        UploadFileResponse second = upload("a.txt", text("second"));
+
+        assertTrue(first.getAccepted());
+        assertTrue(second.getAccepted());
+        String firstName = FileIngestionServiceImpl.withTimestamp("a.txt", FIXED_TIME);
+        String secondName = FileIngestionServiceImpl.withTimestamp("a.txt", FIXED_TIME.plusMillis(1));
+        assertEquals("Saved " + firstName, first.getMessage());
+        assertEquals("Saved " + secondName, second.getMessage());
+        assertEquals("first", Files.readString(folder1.resolve(firstName)));
+        assertEquals("second", Files.readString(folder1.resolve(secondName)));
     }
 
     // ---------- rejections ----------
 
     @Test
-    void duplicate_isRejected_andOriginalIsUnchanged() throws IOException {
+    void sameNameInSameMillisecond_isRejected_andOriginalIsUnchanged() throws IOException {
         upload("a.txt", text("first"));
 
-        Status status = uploadExpectingError("a.txt", text("second"));
+        Status status = uploadExpectingError("a.txt", text("second")); // fixed clock = same tag
 
         assertEquals(Status.Code.ALREADY_EXISTS, status.getCode());
-        assertEquals("first", Files.readString(folder1.resolve("a.txt")));
-        assertEquals(List.of("a.txt"), namesIn(folder1));   // no leftover temp file
+        assertEquals("first", Files.readString(folder1.resolve(stored("a.txt"))));
+        assertEquals(List.of(stored("a.txt")), namesIn(folder1)); // no leftover temp file
+    }
+
+    @Test
+    void nameTooLongOnceTagged_isRejected_andNothingIsWritten() throws IOException {
+        String longName = "a".repeat(FileIngestionServiceImpl.MAX_FILENAME_LENGTH + 1);
+
+        Status status = uploadExpectingError(longName, text("data"));
+
+        assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+        assertTrue(namesIn(folder1).isEmpty());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../evil.txt", "a/b.txt", ".secret"})
+    @ValueSource(strings = { "../evil.txt", "a/b.txt", ".secret" })
     void invalidFilename_isRejected_andNothingIsWritten(String badName) throws IOException {
         Status status = uploadExpectingError(badName, text("data"));
 
@@ -188,13 +236,13 @@ class FileIngestionServiceImplTest {
     // ---------- concurrency ----------
 
     @Test
-    void sameFilenameFromManyThreads_exactlyOneSucceeds() throws Exception {
+    void sameFilenameInSameMillisecondFromManyThreads_exactlyOneSucceeds() throws Exception {
         List<Status.Code> results = uploadConcurrently(Collections.nCopies(10, "same.txt"));
 
         assertEquals(1, Collections.frequency(results, Status.Code.OK), "results: " + results);
         assertEquals(9, Collections.frequency(results, Status.Code.ALREADY_EXISTS), "results: " + results);
-        assertTrue(Files.readString(folder1.resolve("same.txt")).startsWith("writer-"));
-        assertEquals(List.of("same.txt"), namesIn(folder1));   // no leftover temp files
+        assertTrue(Files.readString(folder1.resolve(stored("same.txt"))).startsWith("writer-"));
+        assertEquals(List.of(stored("same.txt")), namesIn(folder1)); // no leftover temp files
     }
 
     @Test
@@ -213,13 +261,13 @@ class FileIngestionServiceImplTest {
     void diskWriteFailure_returnsInternal_andServiceRecovers() throws Exception {
         Path missing = folder1.resolve("does-not-exist");
         stopServer();
-        startServer(missing);   // point the service at a folder that isn't there
+        startServer(missing); // point the service at a folder that isn't there
 
         Status first = uploadExpectingError("a.txt", text("data"));
         assertEquals(Status.Code.INTERNAL, first.getCode());
 
-        Files.createDirectory(missing);          // fix the problem...
+        Files.createDirectory(missing); // fix the problem...
         UploadFileResponse response = upload("a.txt", text("data"));
-        assertTrue(response.getAccepted());      // ...and the same server works again
+        assertTrue(response.getAccepted()); // ...and the same server works again
     }
 }

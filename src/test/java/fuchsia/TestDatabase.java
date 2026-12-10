@@ -11,7 +11,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * One throwaway PostgreSQL shared by every test class: the same image as Docker Compose,
- * started on first use, tables created by the real Flyway migration (V1), and removed
+ * started on first use, tables created by the real Flyway migrations (V1, V2...), and removed
  * automatically when the tests finish. Docker must be running.
  */
 final class TestDatabase {

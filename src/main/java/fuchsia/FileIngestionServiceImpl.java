@@ -12,17 +12,40 @@ import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.function.Supplier;
 
 public class FileIngestionServiceImpl extends FileIngestionServiceGrpc.FileIngestionServiceImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(FileIngestionServiceImpl.class);
-    private static final int MAX_FILENAME_LENGTH = 255;
+    static final DateTimeFormatter TAG_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssSSS").withZone(ZoneOffset.UTC);
+    static final int TAG_LENGTH = 19;   // "_" + 8 date + "T" + 6 time + 3 ms
+    static final int MAX_FILENAME_LENGTH = 255 - TAG_LENGTH;
 
     private final Path targetDir;
+    private final Supplier<Instant> clock;
     private final Object moveLock = new Object();
 
     public FileIngestionServiceImpl(Path targetDir) {
+        this(targetDir, Instant::now);
+    }
+
+    FileIngestionServiceImpl(Path targetDir, Supplier<Instant> clock) {
         this.targetDir = targetDir;
+        this.clock = clock;
+    }
+
+    static String withTimestamp(String filename, Instant at) {
+        String tag = "_" + TAG_FORMAT.format(at);
+        int dot = filename.lastIndexOf('.');
+        if (dot <= 0) {
+            return filename + tag;
+        }
+        else {
+            return filename.substring(0, dot) + tag + filename.substring(dot);
+        }
     }
 
     @Override
@@ -45,8 +68,10 @@ public class FileIngestionServiceImpl extends FileIngestionServiceGrpc.FileInges
             return;
         }
 
-        Path target = targetDir.resolve(filename);
-        Path temp = targetDir.resolve("." + filename + "." + UUID.randomUUID() + ".part");
+        String storedName = withTimestamp(filename, clock.get());
+
+        Path target = targetDir.resolve(storedName);
+        Path temp = targetDir.resolve("." + storedName + "." + UUID.randomUUID() + ".part");
 
         try {
             // 2. Write to a hidden temp file first
@@ -56,9 +81,9 @@ public class FileIngestionServiceImpl extends FileIngestionServiceGrpc.FileInges
             synchronized (moveLock) {
                 if (Files.exists(target)) {
                     Files.deleteIfExists(temp);
-                    log.warn("Rejected upload '{}': already exists", filename);
+                    log.warn("Rejected upload '{}': already exists", storedName);
                     responseObserver.onError(Status.ALREADY_EXISTS
-                            .withDescription("A file named '" + filename + "' already exists")
+                            .withDescription("A file named '" + storedName + "' already exists")
                             .asRuntimeException());
                     return;
                 }
@@ -66,15 +91,15 @@ public class FileIngestionServiceImpl extends FileIngestionServiceGrpc.FileInges
             }
 
             // 4. Tell the client it worked
-            log.info("Saved {} ({} bytes) to {}", filename, request.getContent().size(), targetDir);
+            log.info("Saved {} as {} ({} bytes) to {}", filename, storedName, request.getContent().size(), targetDir);
             responseObserver.onNext(UploadFileResponse.newBuilder()
                     .setAccepted(true)
-                    .setMessage("Saved " + filename)
+                    .setMessage("Saved " + storedName)
                     .build());
             responseObserver.onCompleted();
 
         } catch (IOException e) {
-            log.error("Failed to save {}", filename, e);
+            log.error("Failed to save {} as {}", filename, storedName, e);
             try {
                 Files.deleteIfExists(temp);
             } catch (IOException ignored) {

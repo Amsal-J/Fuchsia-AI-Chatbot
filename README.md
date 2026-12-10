@@ -11,7 +11,7 @@ browser ──HTTP :8080──▶ web server ──gRPC :50051──▶ gRPC ser
 ```
 
 - **Web UI** (`fuchsia.WebServer`): serves the client upload page at http://localhost:8080 and forwards each uploaded file to the gRPC server with the same `UploadFile` call the test client uses. Browsers can't speak to the gRPC server directly, so this server translates between the two. The page files live in `src/main/resources/static/`.
-- **gRPC server** (`fuchsia.FileIngestionServer`): accepts file uploads and writes them to `folder1`. Rejects invalid filenames (path separators, leading `.`), empty files, duplicates, and files over ~4 MB.
+- **gRPC server** (`fuchsia.FileIngestionServer`): accepts file uploads and writes them to `folder1`, tagging each name with its upload time in UTC (`report.pdf` → `report_20261207T214012345.pdf`) so re-uploads of the same name are kept as separate files. Rejects invalid filenames (path separators, leading `.`, over 236 characters), empty files, and files over ~4 MB.
 - **Temporal worker** (`fuchsia.IngestionWorker`): polls `folder1` every 60s and stores new files in the `documents` table.
 - **Test client** (`fuchsia.FileIngestionClient`): uploads files to the gRPC server. Will be replaced by the email inbox in a later phase.
 
@@ -158,7 +158,7 @@ This removes only the OS-specific files. The next build downloads the right vers
 
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
-The suite (82 tests) covers:
+The suite (112 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts
