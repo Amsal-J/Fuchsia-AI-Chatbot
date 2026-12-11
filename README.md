@@ -32,6 +32,7 @@ docker compose up --build
 ```
 
 - Drop files into `folder1/`. They're stored in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll (every 60s), then removed from `folder1/`.
+- Every 60s it claims up to 10 unscanned documents, splits each into question/answer pairs and stores them in `qa_entries` as unprocessed. Duplicate pairs (same fingerprint) are skipped.
 - Temporal Web UI: http://localhost:8233
 - Web UI: http://localhost:8080 (starts automatically with `docker compose up`)
 - gRPC server: `localhost:50051` (starts automatically with `docker compose up`)
@@ -106,6 +107,8 @@ The container includes JDK 21, Maven, the Temporal CLI, a postgreSQL command-lin
 mvn test
 mvn compile exec:java -Dexec.mainClass="fuchsia.IngestionWorker"
 mvn compile exec:java -Dexec.mainClass="fuchsia.IngestionStarter"
+mvn compile exec:java -Dexec.mainClass="fuchsia.SplittingWorker"
+mvn compile exec:java -Dexec.mainClass="fuchsia.SplittingStarter"
 ```
 
 To run the gRPC server and the web UI from the dev container (separate terminals):
