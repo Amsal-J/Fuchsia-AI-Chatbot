@@ -86,6 +86,7 @@ class IngestionHandoffTest {
         byte[] stored = (byte[]) TestDatabase.query("SELECT content FROM documents WHERE filename = ?", name).get(0)
                 .get(0);
         assertArrayEquals(content, stored);
+        assertFalse(Files.exists(folder1.resolve(name)), "once stored, the file should be gone from folder1");
         assertTrue(scan().isEmpty(), "once synced, the file should not be found again");
     }
 

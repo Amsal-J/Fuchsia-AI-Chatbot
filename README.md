@@ -31,7 +31,7 @@ cd fuchsia-ai-chatbot
 docker compose up --build
 ```
 
-- Drop files into `folder1/`. They're stored in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll (every 60s).
+- Drop files into `folder1/`. They're stored in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll (every 60s), then removed from `folder1/`.
 - Temporal Web UI: http://localhost:8233
 - Web UI: http://localhost:8080 (starts automatically with `docker compose up`)
 - gRPC server: `localhost:50051` (starts automatically with `docker compose up`)
@@ -158,7 +158,7 @@ This removes only the OS-specific files. The next build downloads the right vers
 
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
-The suite (112 tests) covers:
+The suite (113 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts

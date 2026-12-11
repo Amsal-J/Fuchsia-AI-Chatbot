@@ -136,6 +136,13 @@ public class IngestionActivitiesImpl implements IngestionActivities {
                     log.info("Skipping {} (already in the database)", fileName);
                 }
             }
+
+            // Deletes files from folder1 after they have been successfully been put into or found in the database.
+            // To keep folder1 clean and to prevent constant entries of bad files that need to be reviewed / parser
+            // needs updating and can manually be reuploaded after fixes have been implemented.
+            Files.deleteIfExists(file);
+            log.info("Deleted {} from the source directory ({})", fileName, sourceDir);
+
         } catch (IOException | SQLException e) {
             throw Activity.wrap(e);
         }
