@@ -42,8 +42,9 @@ class DatabaseTest {
     }
 
     private void insertEntry(UUID documentId) throws SQLException {
-        TestDatabase.update("INSERT INTO qa_entries (document_id, question, answer) "
-                + "VALUES (?, 'What are your hours?', '9 to 5')", documentId);
+        TestDatabase.update("INSERT INTO qa_entries (document_id, question, answer, fingerprint) "
+                + "VALUES (?, 'What are your hours?', '9 to 5', ?)", documentId,
+                new QaPair("What are your hours?", "9 to 5").fingerprint());
     }
 
     /** The statement must be refused by the database with this error code. */
@@ -59,7 +60,7 @@ class DatabaseTest {
         assertEquals(List.of("id", "filename", "source_type", "content", "size_bytes", "sha256",
                 "content_type", "scan_status", "uploaded_at"), columnsOf("documents"));
         assertEquals(List.of("id", "document_id", "question", "answer",
-                "process_status", "created_at"), columnsOf("qa_entries")); // product_id dropped in V2
+                "process_status", "created_at", "fingerprint"), columnsOf("qa_entries")); // product_id dropped in V2
     }
 
     @Test
@@ -74,7 +75,7 @@ class DatabaseTest {
     void migration_isSafeToRunAgain() throws SQLException {
         assertDoesNotThrow(() -> Database.migrate(TestDatabase.dataSource()));
 
-        assertEquals(List.of(List.of("1", true), List.of("2", true)), TestDatabase.query(
+        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true)), TestDatabase.query(
                 "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"));
     }
 
@@ -134,14 +135,14 @@ class DatabaseTest {
 
     @Test
     void entryForADocumentThatDoesNotExist_isRejected() {
-        assertRejected(FOREIGN_KEY, "INSERT INTO qa_entries (document_id, question, answer) "
-                + "VALUES (?, 'q', 'a')", UUID.randomUUID());
+        assertRejected(FOREIGN_KEY, "INSERT INTO qa_entries (document_id, question, answer, fingerprint) "
+                + "VALUES (?, 'q', 'a', 'f')", UUID.randomUUID());
     }
 
     @Test
     void blankQuestionOrAnswer_isRejected() throws SQLException {
         UUID documentId = insertDocument("a.txt");
-        String sql = "INSERT INTO qa_entries (document_id, question, answer) VALUES (?, ?, ?)";
+        String sql = "INSERT INTO qa_entries (document_id, question, answer, fingerprint) VALUES (?, ?, ?, 'f')";
 
         assertRejected(CHECK, sql, documentId, "", "9 to 5");
         assertRejected(CHECK, sql, documentId, "   ", "9 to 5");
@@ -158,10 +159,41 @@ class DatabaseTest {
     void deletingADocument_deletesItsEntries() throws SQLException {
         UUID documentId = insertDocument("a.txt");
         insertEntry(documentId);
-        insertEntry(documentId);
+        TestDatabase.update("INSERT INTO qa_entries (document_id, question, answer, fingerprint) VALUES (?, ?, ?, ?)",
+                documentId, "Do you ship to Canada?", "Yes", new QaPair("Do you ship to Canada?", "Yes").fingerprint());
 
         TestDatabase.update("DELETE FROM documents WHERE id = ?", documentId);
 
         assertEquals(0L, TestDatabase.query("SELECT count(*) FROM qa_entries").get(0).get(0));
+    }
+
+    @Test
+    void missingFingerprint_isRejected() throws SQLException {
+        UUID documentId = insertDocument("a.txt");
+        assertRejected(NOT_NULL, "INSERT INTO qa_entries (document_id, question, answer) VALUES (?, 'q', 'a')",
+                documentId);
+    }
+
+    @Test
+    void samePairFromADifferentEmail_isRejected() throws SQLException {
+        insertEntry(insertDocument("a.txt"));
+        UUID otherEmail = insertDocument("b.txt");
+
+        // Different spacing and capitals, same normalized pair -> same fingerprint ->
+        // refused
+        assertRejected(UNIQUE,
+                "INSERT INTO qa_entries (document_id, question, answer, fingerprint) VALUES (?, ?, ?, ?)",
+                otherEmail, "  WHAT are your hours? ", "9 to 5",
+                new QaPair("  WHAT are your hours? ", "9 to 5").fingerprint());
+    }
+
+    @Test
+    void deletingADocument_freesItsFingerprints_forAReupload() throws SQLException {
+        UUID rejected = insertDocument("a.txt");
+        insertEntry(rejected);
+        TestDatabase.update("DELETE FROM documents WHERE id = ?", rejected); // reject = delete the whole document
+
+        UUID reupload = insertDocument("a_reupload.txt");
+        assertDoesNotThrow(() -> insertEntry(reupload));
     }
 }
