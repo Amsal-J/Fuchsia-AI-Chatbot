@@ -1,0 +1,176 @@
+package fuchsia;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import fuchsia.grpc.ListPendingRequest;
+import fuchsia.grpc.PendingEntry;
+import fuchsia.grpc.ApproveRequest;
+import fuchsia.grpc.RejectRequest;
+import fuchsia.grpc.ReviewServiceGrpc;
+import io.grpc.ManagedChannel;
+import io.grpc.Server;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** The review tab's gRPC service against a real PostgreSQL. */
+class ReviewServiceImplTest {
+
+    private Server server;
+    private ManagedChannel channel;
+    private ReviewServiceGrpc.ReviewServiceBlockingStub stub;
+
+    @BeforeEach
+    void setUp() throws IOException, SQLException {
+        TestDatabase.clear();
+        String name = InProcessServerBuilder.generateName();
+        server = InProcessServerBuilder.forName(name)
+                .addService(new ReviewServiceImpl(TestDatabase.dataSource()))
+                .build()
+                .start();
+        channel = InProcessChannelBuilder.forName(name).build();
+        stub = ReviewServiceGrpc.newBlockingStub(channel);
+    }
+
+    @AfterEach
+    void tearDown() throws InterruptedException {
+        channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+    }
+
+    // ---------- helpers ----------
+
+    private UUID insertDocument(String filename) throws SQLException {
+        return (UUID) TestDatabase.query(
+                "INSERT INTO documents (filename, content, size_bytes, sha256, content_type) "
+                        + "VALUES (?, ?, 5, 'abc', 'message/rfc822') RETURNING id",
+                filename, "hello".getBytes()).get(0).get(0);
+    }
+
+    private UUID insertEntry(UUID documentId, String question, String answer) throws SQLException {
+        return (UUID) TestDatabase.query(
+                "INSERT INTO qa_entries (document_id, question, answer, fingerprint) VALUES (?, ?, ?, ?) RETURNING id",
+                documentId, question, answer, new QaPair(question, answer).fingerprint()).get(0).get(0);
+    }
+
+    private List<PendingEntry> pending() {
+        return stub.listPending(ListPendingRequest.getDefaultInstance()).getEntriesList();
+    }
+
+    private static ApproveRequest approveRequest(Object entryId) {
+        return ApproveRequest.newBuilder().setEntryId(entryId.toString()).build();
+    }
+
+    private static RejectRequest rejectRequest(Object entryId) {
+        return RejectRequest.newBuilder().setEntryId(entryId.toString()).build();
+    }
+
+    private long count(String table) throws SQLException {
+        return (Long) TestDatabase.query("SELECT count(*) FROM " + table).get(0).get(0);
+    }
+
+    // ---------- listPending ----------
+
+    @Test
+    void listPending_isEmpty_whenThereIsNothingToReview() {
+        assertTrue(pending().isEmpty());
+    }
+
+    @Test
+    void listPending_returnsUnprocessedEntries_withTheirEmailsFilename() throws SQLException {
+        UUID doc = insertDocument("refund_20261211T120000000.eml");
+        UUID hours = insertEntry(doc, "What are your hours?", "9 to 5");
+        UUID shipping = insertEntry(doc, "Do you ship to Canada?", "Yes");
+
+        List<PendingEntry> entries = pending();
+
+        assertEquals(List.of(hours.toString(), shipping.toString()), entries.stream().map(PendingEntry::getId).toList());
+        PendingEntry first = entries.get(0);
+        assertEquals(doc.toString(), first.getDocumentId());
+        assertEquals("refund_20261211T120000000.eml", first.getFilename());
+        assertEquals("What are your hours?", first.getQuestion());
+        assertEquals("9 to 5", first.getAnswer());
+    }
+
+    @Test
+    void listPending_leavesOutApprovedEntries() throws SQLException {
+        UUID doc = insertDocument("a.eml");
+        UUID approved = insertEntry(doc, "What are your hours?", "9 to 5");
+        UUID waiting = insertEntry(doc, "Do you ship to Canada?", "Yes");
+        TestDatabase.update("UPDATE qa_entries SET process_status = 'processed' WHERE id = ?", approved);
+
+        assertEquals(List.of(waiting.toString()), pending().stream().map(PendingEntry::getId).toList());
+    }
+
+    // ---------- approve ----------
+
+    @Test
+    void approve_marksTheEntryProcessed_andItLeavesTheList() throws SQLException {
+        UUID entry = insertEntry(insertDocument("a.eml"), "What are your hours?", "9 to 5");
+
+        assertEquals("Approved.", stub.approve(approveRequest(entry)).getMessage());
+
+        assertEquals("processed", TestDatabase.query(
+                "SELECT process_status FROM qa_entries WHERE id = ?", entry).get(0).get(0));
+        assertTrue(pending().isEmpty());
+    }
+
+    @Test
+    void approve_twice_isNotFound_theSecondTime() throws SQLException {
+        UUID entry = insertEntry(insertDocument("a.eml"), "What are your hours?", "9 to 5");
+        stub.approve(approveRequest(entry));
+
+        StatusRuntimeException e = assertThrows(StatusRuntimeException.class, () -> stub.approve(approveRequest(entry)));
+        assertEquals(Status.Code.NOT_FOUND, e.getStatus().getCode());
+    }
+
+    @Test
+    void approve_unknownOrInvalidId_isRejected() {
+        assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
+                () -> stub.approve(approveRequest(UUID.randomUUID()))).getStatus().getCode());
+        assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
+                () -> stub.approve(approveRequest("not-a-uuid"))).getStatus().getCode());
+    }
+
+    // ---------- reject ----------
+
+    @Test
+    void reject_deletesTheWholeEmail_andEveryPairFromIt() throws SQLException {
+        UUID doc = insertDocument("bad-split_20261211T120000000.eml");
+        UUID rejected = insertEntry(doc, "What are your hours?", "9 to 5");
+        insertEntry(doc, "Do you ship to Canada?", "Yes");
+
+        String message = stub.reject(rejectRequest(rejected)).getMessage();
+
+        assertTrue(message.contains("bad-split_20261211T120000000.eml"), message);
+        assertEquals(0, count("documents"));
+        assertEquals(0, count("qa_entries"), "the cascade removes the email's other pair too");
+    }
+
+    @Test
+    void reject_leavesOtherEmailsAlone() throws SQLException {
+        UUID rejected = insertEntry(insertDocument("bad.eml"), "What are your hours?", "9 to 5");
+        UUID kept = insertEntry(insertDocument("good.eml"), "Do you ship to Canada?", "Yes");
+
+        stub.reject(rejectRequest(rejected));
+
+        assertEquals(List.of(kept.toString()), pending().stream().map(PendingEntry::getId).toList());
+    }
+
+    @Test
+    void reject_unknownOrInvalidId_isRejected() {
+        assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
+                () -> stub.reject(rejectRequest(UUID.randomUUID()))).getStatus().getCode());
+        assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
+                () -> stub.reject(rejectRequest("not-a-uuid"))).getStatus().getCode());
+    }
+}

@@ -9,7 +9,7 @@
   --text: #000000;           /* all body text */
   --ok-green: #1b7a2e;       /* selection / upload confirmation */
   --error-red: #c62828;      /* upload failure */
-  --disabled-grey: #8a8a8a;  /* inactive File Review tab */
+  --disabled-grey: #8a8a8a;  /* secondary text */
 }
 
 /* ---------- Base ---------- */
@@ -55,26 +55,25 @@ body {
 }
 
 .tab {
+  font-family: inherit;
   font-size: 1rem;
   color: var(--text);
   text-decoration: none;
-  padding-bottom: 2px;
+  background: none;
+  border: none;
+  padding: 0 0 2px;
   border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--fuchsia-pink);
 }
 
 .tab-active {
   border-bottom-color: var(--fuchsia-pink);
 }
 
-.tab-active:hover {
-  color: var(--fuchsia-pink);
-}
-
-.tab-disabled {
-  color: var(--disabled-grey);
-  cursor: not-allowed;
-  user-select: none;
-}
 
 /* ---------- Main section (white and light blue) ---------- */
 .upload-section {
@@ -136,4 +135,113 @@ body {
 
 .status-error {
   color: var(--error-red);
+}
+/* ---------- File Review tab ---------- */
+.upload-section[hidden],
+.review-section[hidden] {
+  display: none;
+}
+
+.review-section {
+  flex: 1;
+  width: 100%;
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem;
+}
+
+.review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.review-title {
+  margin: 0;
+  font-size: 1.5rem;
+  color: var(--fuchsia-pink);
+}
+
+.review-refresh,
+.review-approve,
+.review-reject {
+  font-family: inherit;
+  font-size: 0.95rem;
+  padding: 0.45rem 1rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.review-refresh {
+  background: var(--light-blue);
+  border: 2px solid var(--light-blue-border);
+}
+
+.review-refresh:hover {
+  background: var(--light-blue-hover);
+}
+
+.review-status {
+  margin: 0.75rem 0 1rem;
+}
+
+.review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.review-card {
+  margin-bottom: 1rem;
+  padding: 1rem 1.25rem;
+  background: var(--white);
+  border: 1px solid var(--light-blue-border);
+  border-left: 4px solid var(--fuchsia-pink);
+  border-radius: 8px;
+}
+
+.review-source {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--disabled-grey);
+  overflow-wrap: anywhere;
+}
+
+.review-block {
+  margin-bottom: 0.75rem;
+}
+
+.review-label {
+  margin: 0 0 0.2rem;
+  font-weight: bold;
+}
+
+.review-text {
+  margin: 0;
+  white-space: pre-wrap;   /* keep the line breaks from the email */
+  overflow-wrap: anywhere;
+}
+
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.review-approve {
+  color: var(--white);
+  background: var(--ok-green);
+  border: 2px solid var(--ok-green);
+}
+
+.review-reject {
+  color: var(--error-red);
+  background: var(--white);
+  border: 2px solid var(--error-red);
+}
+
+.review-approve:disabled,
+.review-reject:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
