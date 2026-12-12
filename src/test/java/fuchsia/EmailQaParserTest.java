@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The .eml parser, one step at a time. Real customer emails never go in here:
@@ -47,6 +48,13 @@ class EmailQaParserTest {
 
     private static List<Boolean> teamFlags(List<ThreadMessage> messages) {
         return messages.stream().map(ThreadMessage::fromTeam).toList();
+    }
+
+    /** Steps 1-3 on a sample: every message cleaned, oldest first. */
+    private static List<String> cleanedThread(String file) throws IOException {
+        List<ThreadMessage> messages = EmailQaParser.splitThread(EmailQaParser.readEmail(sample(file)));
+        Set<String> names = EmailQaParser.collectNames(messages);
+        return messages.stream().map(m -> EmailQaParser.clean(m.body(), names)).toList();
     }
 
     // ---------- step 1: readEmail, with the samples ----------
@@ -374,5 +382,152 @@ class EmailQaParserTest {
         assertEquals("Pat Example", EmailQaParser.nameFromFromLine("Pat Example"));
         assertNull(EmailQaParser.nameFromFromLine("<pat@example.com>"));
         assertNull(EmailQaParser.nameFromFromLine("\"team@fuchsiashoes.com\" <team@fuchsiashoes.com>"));
+    }
+
+    // ---------- step 3: collectNames ----------
+
+    @Test
+    void collectNames_gmailSample_sendersPartsAndGreetings_butNotTheBusiness() throws IOException {
+        List<ThreadMessage> messages = EmailQaParser.splitThread(
+                EmailQaParser.readEmail(sample("sample-gmail-long-thread.eml")));
+
+        // "Team Fuchsia" is a sender name but not a person; "Priya" only appears in a greeting
+        assertEquals(Set.of("Marcus Delgado", "Marcus", "Delgado", "Priya"), EmailQaParser.collectNames(messages));
+    }
+
+    @Test
+    void collectNames_outlookSample() throws IOException {
+        List<ThreadMessage> messages = EmailQaParser.splitThread(
+                EmailQaParser.readEmail(sample("sample-outlook-html-only.eml")));
+
+        assertEquals(Set.of("Sofia Lindqvist", "Sofia", "Lindqvist", "Daniel Okafor", "Daniel", "Okafor"),
+                EmailQaParser.collectNames(messages));
+    }
+
+    @Test
+    void collectNames_greetingNameMustBeCapitalized() {
+        List<ThreadMessage> messages = List.of(
+                new ThreadMessage("a@example.com", null, false, "hi there,\nHello Annie,\nDear J,"));
+
+        // "there" is lowercase (not a name); "J" is a single letter (too short)
+        assertEquals(Set.of("Annie"), EmailQaParser.collectNames(messages));
+    }
+
+    // ---------- step 3: clean, with the samples ----------
+
+    @Test
+    void gmailSample_isCleanedToJustTheQuestionsAndAnswers() throws IOException {
+        List<String> cleaned = cleanedThread("sample-gmail-long-thread.eml");
+
+        assertEquals("""
+                I bought the Arlo loafers last week (order [order number]) and I'm not sure they're right for me.
+                What is your return window, and can I still return them if I've worn them around the house a couple of times?
+
+                You can reach me at [phone] or [email] if that's easier.""", cleaned.get(0));
+        assertEquals("""
+                That's great, thank you. Two more questions:
+                Can I exchange them for a different colour instead of returning them?
+                And how long does exchange shipping usually take to Toronto?""", cleaned.get(2));
+        assertEquals("""
+                Yes, you can exchange for any colour in the same style at no extra cost. Just mention the colour you'd like in the return form.
+
+                Exchange orders ship within 2 business days of us receiving your return, and delivery inside Ontario usually takes 3 to 5 business days after that.""",
+                cleaned.get(3));
+    }
+
+    @Test
+    void gmailSample_teamSignatureIsGone() throws IOException {
+        String firstReply = cleanedThread("sample-gmail-long-thread.eml").get(1);
+
+        assertTrue(firstReply.startsWith("Thanks for getting in touch! Our return window is 30 days"), firstReply);
+        for (String leaked : List.of("Priya", "Team Fuchsia", "905", "team@fuchsiashoes.com", "Hi Marcus")) {
+            assertFalse(firstReply.contains(leaked), leaked + " leaked into: " + firstReply);
+        }
+    }
+
+    @Test
+    void outlookSample_addressPostalCodeAndNamesAreRedacted() throws IOException {
+        List<String> cleaned = cleanedThread("sample-outlook-html-only.eml");
+
+        assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
+                + "Which size should I order in the Mira ankle boot?", cleaned.get(0), "name-only signature line dropped");
+        assertEquals("Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+                + "Do you ship to Canada, and how much does it cost?", cleaned.get(1), "sign-off cut the name and phone");
+        assertTrue(cleaned.get(2).startsWith("For wide feet we recommend"), cleaned.get(2));
+        assertFalse(cleaned.get(2).contains("Okafor"));
+        assertFalse(cleaned.get(2).contains("Customer Care"), "title line went with the signature");
+        assertEquals("Thank you so much [name], that's really helpful!", cleaned.get(3));
+    }
+
+    // ---------- step 3: clean, edge cases ----------
+
+    @Test
+    void greeting_isOnlyRemovedWhenItIsTheFirstLine() {
+        assertEquals("Can I return these?", EmailQaParser.clean("\n\nHi Pat,\nCan I return these?", Set.of()));
+        assertEquals("Question first\nHi again", EmailQaParser.clean("Question first\nHi again", Set.of()));
+    }
+
+    @Test
+    void signOff_cutsEverythingBelow_butOnlyWhenItIsTheWholeLine() {
+        String body = "Thank you for all of your support!\nWill they stretch?\n\nWarm regards,\nPat\n555-0100";
+
+        assertEquals("Thank you for all of your support!\nWill they stretch?", EmailQaParser.clean(body, Set.of()));
+    }
+
+    @Test
+    void phoneSignatureAndAttachmentPlaceholders_areDropped() {
+        String body = "Will they stretch?\n\nSent from my iPhone\n<Some Person.png>";
+
+        assertEquals("Will they stretch?", EmailQaParser.clean(body, Set.of()));
+    }
+
+    @Test
+    void nameOnlyLines_areDropped_evenWithPunctuation() {
+        String body = "Will they stretch?\nJenny\nPat Example.";
+
+        assertEquals("Will they stretch?", EmailQaParser.clean(body, Set.of("Jenny", "Pat Example")));
+    }
+
+    @Test
+    void runsOfBlankLines_collapseToOne() {
+        assertEquals("one\n\ntwo", EmailQaParser.clean("one\n\n\n\n\ntwo", Set.of()));
+    }
+
+    @Test
+    void bodyOfOnlyBlankLines_givesEmptyText() {
+        assertEquals("", assertDoesNotThrow(() -> EmailQaParser.clean("\n\n   \n", Set.of())));
+    }
+
+    // ---------- step 3: redact ----------
+
+    @Test
+    void redact_replacesEachKindOfPersonalInfo() {
+        assertEquals("write to [email]", EmailQaParser.redact("write to pat.example@example.com", Set.of()));
+        assertEquals("call [phone] or [phone]", EmailQaParser.redact("call (416) 555-0182 or +1 905-555-0147", Set.of()));
+        assertEquals("order [order number]", EmailQaParser.redact("order #FS-20431", Set.of()));
+        assertEquals("at [address], [postal code]", EmailQaParser.redact("at 123 Maple Crescent SW, T2W 1A4", Set.of()));
+    }
+
+    @Test
+    void redact_leavesOrdinaryNumbersAlone() {
+        String text = "size 6.5, $15 CAD, 3 to 5 business days, orders over $150";
+
+        assertEquals(text, EmailQaParser.redact(text, Set.of()));
+    }
+
+    @Test
+    void redact_emailsGoFirst_soNamesInsideThemDoNotBreakThem() {
+        assertEquals("[email]", EmailQaParser.redact("marcus.delgado@example.com", Set.of("Marcus", "Delgado")));
+    }
+
+    @Test
+    void redact_fullNameBecomesOnePlaceholder_andCaseDoesNotMatter() {
+        assertEquals("Thanks [name] and [name]!",
+                EmailQaParser.redact("Thanks Marcus Delgado and marcus!", Set.of("Marcus Delgado", "Marcus", "Delgado")));
+    }
+
+    @Test
+    void redact_onlyReplacesWholeWords() {
+        assertEquals("our annual sale, [name]", EmailQaParser.redact("our annual sale, Ann", Set.of("Ann")));
     }
 }
