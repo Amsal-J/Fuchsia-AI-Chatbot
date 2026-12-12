@@ -530,4 +530,120 @@ class EmailQaParserTest {
     void redact_onlyReplacesWholeWords() {
         assertEquals("our annual sale, [name]", EmailQaParser.redact("our annual sale, Ann", Set.of("Ann")));
     }
+
+    // ---------- step 4: pairUp ----------
+
+    private static ThreadMessage customer(String body) {
+        return new ThreadMessage("pat@example.com", "Pat", false, body);
+    }
+
+    private static ThreadMessage team(String body) {
+        return new ThreadMessage("team@fuchsiashoes.com", null, true, body);
+    }
+
+    @Test
+    void pairUp_questionThenAnswer_isOnePair() {
+        assertEquals(List.of(new QaPair("Q1", "A1")),
+                EmailQaParser.pairUp(List.of(customer("Q1"), team("A1"))));
+    }
+
+    @Test
+    void pairUp_backAndForth_givesOnePairPerExchange() {
+        assertEquals(List.of(new QaPair("Q1", "A1"), new QaPair("Q2", "A2")),
+                EmailQaParser.pairUp(List.of(customer("Q1"), team("A1"), customer("Q2"), team("A2"))));
+    }
+
+    @Test
+    void pairUp_messagesInARow_areMergedWithABlankLine() {
+        assertEquals(List.of(new QaPair("Q1\n\nQ1 again", "A1\n\nA1 more")),
+                EmailQaParser.pairUp(List.of(customer("Q1"), customer("Q1 again"), team("A1"), team("A1 more"))));
+    }
+
+    @Test
+    void pairUp_unansweredMessageAtTheEnd_isDropped() {
+        assertEquals(List.of(new QaPair("Q1", "A1")),
+                EmailQaParser.pairUp(List.of(customer("Q1"), team("A1"), customer("Will they stretch?"))));
+    }
+
+    @Test
+    void pairUp_teamWritingFirst_isSkipped() {
+        assertEquals(List.of(new QaPair("Q1", "A1")),
+                EmailQaParser.pairUp(List.of(team("Your order shipped!"), customer("Q1"), team("A1"))));
+    }
+
+    @Test
+    void pairUp_noTeamReplyAtAll_givesNoPairs() {
+        assertTrue(EmailQaParser.pairUp(List.of(customer("Q1"), customer("Q2"))).isEmpty());
+        assertTrue(EmailQaParser.pairUp(List.of()).isEmpty());
+    }
+
+    // ---------- parse: everything together ----------
+
+    private static final QaParser PARSER = new EmailQaParser();
+
+    @Test
+    void parse_gmailSample_givesTwoCleanPairs() throws IOException {
+        List<QaPair> pairs = PARSER.parse(sample("sample-gmail-long-thread.eml"));
+
+        assertEquals(2, pairs.size());
+        assertEquals("""
+                I bought the Arlo loafers last week (order [order number]) and I'm not sure they're right for me.
+                What is your return window, and can I still return them if I've worn them around the house a couple of times?
+
+                You can reach me at [phone] or [email] if that's easier.""", pairs.get(0).question());
+        assertEquals("Thanks for getting in touch! Our return window is 30 days from delivery. Shoes worn indoors "
+                + "on a clean surface are fine to return as long as the soles show no outdoor wear and they come "
+                + "back in the original box.", pairs.get(0).answer());
+        assertTrue(pairs.get(1).question().startsWith("That's great, thank you. Two more questions:"));
+        assertTrue(pairs.get(1).answer().startsWith("Yes, you can exchange for any colour"));
+    }
+
+    @Test
+    void parse_outlookSample_mergesTheTwoOpeningQuestions_andDropsTheThankYou() throws IOException {
+        List<QaPair> pairs = PARSER.parse(sample("sample-outlook-html-only.eml"));
+
+        assertEquals(1, pairs.size());
+        assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
+                + "Which size should I order in the Mira ankle boot?\n\n"
+                + "Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+                + "Do you ship to Canada, and how much does it cost?", pairs.get(0).question());
+        assertTrue(pairs.get(0).answer().startsWith("For wide feet we recommend going up half a size"));
+        assertTrue(pairs.get(0).answer().endsWith("orders over $150 ship free."));
+    }
+
+    @Test
+    void parse_noPersonalDetailsSurviveInAnySample() throws IOException {
+        List<String> secrets = List.of(
+                "Marcus", "Delgado", "Priya", "Sofia", "Lindqvist", "Daniel", "Okafor",
+                "@example", "@fuchsiashoes", "416", "905", "403", "555-", "FS-20431", "Maple", "T2W", "Team Fuchsia");
+
+        for (String file : List.of("sample-gmail-long-thread.eml", "sample-outlook-html-only.eml")) {
+            for (QaPair pair : PARSER.parse(sample(file))) {
+                for (String secret : secrets) {
+                    assertFalse(pair.question().contains(secret), secret + " leaked into a question in " + file);
+                    assertFalse(pair.answer().contains(secret), secret + " leaked into an answer in " + file);
+                }
+            }
+        }
+    }
+
+    @Test
+    void parse_singleUnansweredEmail_givesNoPairs() {
+        byte[] raw = bytes("""
+                From: Pat Example <pat@example.com>
+                Content-Type: text/plain; charset=utf-8
+
+                Hi,
+                Do you ship to Canada?
+                Thanks,
+                Pat
+                """);
+
+        assertTrue(PARSER.parse(raw).isEmpty());
+    }
+
+    @Test
+    void parse_notAnEmail_throwsIllegalArgument_soTheActivityFailsWithoutRetries() {
+        assertThrows(IllegalArgumentException.class, () -> PARSER.parse(bytes("just some notes, no headers")));
+    }
 }
