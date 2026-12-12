@@ -12,9 +12,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.regex.Matcher;
+import java.util.Comparator;
+import java.util.regex.Pattern;
 
 /**
  * The real .eml parser: raw email bytes in, cleaned question/answer pairs out.
@@ -216,5 +220,102 @@ public class EmailQaParser implements QaParser {
     static String nameFromWroteLine(String line) {
         Matcher m = EmailRules.NAME_IN_WROTE_LINE.matcher(line);
         return m.find() ? nameFromFromLine(m.group(1)) : null;
+    }
+
+    // ---------- step 3: clean each message ----------
+
+    /** Every personal name in the thread: sender names, each part of them, and names in greetings. */
+    static Set<String> collectNames(List<ThreadMessage> messages) {
+        Set<String> found = new HashSet<>();
+
+        for (ThreadMessage message : messages) {
+            if (message.senderName() != null) {
+                found.add(message.senderName());
+            }
+            for (String line : message.body().lines().toList()) {
+                Matcher greeting = EmailRules.GREETING_NAME.matcher(line.strip());
+                if (greeting.find()) {
+                    found.add(greeting.group(1));
+                }
+            }
+        }
+
+        Set<String> names = new HashSet<>();
+        for (String name : found) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!EmailRules.NOT_NAMES.contains(lower) && !lower.equals("team fuchsia")) {
+                names.add(name);
+            }
+            for (String part : name.split("\\s+")) {
+                if (part.length() > 1
+                        && !EmailRules.NOT_NAMES.contains(part.toLowerCase(Locale.ROOT))) {
+                    names.add(part);
+                }
+            }
+        }
+        return names;
+    }
+
+    /** Greeting, sign-off, signature and junk lines removed; personal info replaced with placeholders. */
+    static String clean(String body, Set<String> names) {
+        List<String> lines = new ArrayList<>(List.of(body.split("\n")));
+
+        while (!lines.isEmpty() && lines.get(0).isBlank()) {
+            lines.remove(0);
+        }
+        if (!lines.isEmpty() && EmailRules.GREETING_LINE.matcher(lines.get(0).strip()).matches()) {
+            lines.remove(0);
+        }
+
+        List<String> kept = new ArrayList<>();
+        for (String line : lines) {
+            String s = line.strip();
+
+            if (EmailRules.SIGN_OFF_LINE.matcher(s).matches()) {
+                break;
+            }
+            if (EmailRules.SENT_FROM_LINE.matcher(s).matches() || EmailRules.ATTACHMENT_LINE.matcher(s).matches()) {
+                continue;
+            }
+            if (isOnlyAName(s, names)) {
+                continue;
+            }
+            kept.add(line.stripTrailing());
+        }
+
+        String joined = String.join("\n", kept);
+        String redacted = redact(joined, names);
+
+        return redacted.replaceAll("\\n{3,}", "\n\n").strip();
+    }
+
+    /** True if the line is just a name, ignoring case and trailing punctuation: "Jenny", "Sofia Lindqvist." */
+    static boolean isOnlyAName(String line, Set<String> names) {
+        String bare = line.replaceAll("[.,!]+$", "").strip();
+        for (String name : names) {
+            if (name.equalsIgnoreCase(bare)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Swaps personal info for placeholders. Order matters: emails first, names last. */
+    static String redact(String text, Set<String> names) {
+        text = EmailRules.ADDRESS.matcher(text).replaceAll("[email]");
+        text = EmailRules.STREET_ADDRESS.matcher(text).replaceAll("[address]");
+        text = EmailRules.POSTAL_CODE.matcher(text).replaceAll("[postal code]");
+        text = EmailRules.ORDER_NUMBER.matcher(text).replaceAll("[order number]");
+        text = EmailRules.PHONE.matcher(text).replaceAll("[phone]");
+
+        // Longest first, so "Marcus Delgado" becomes one [name] instead of "[name] [name]"
+        List<String> longestFirst = new ArrayList<>(names);
+        longestFirst.sort(Comparator.comparingInt(String::length).reversed());
+        for (String name : longestFirst) {
+            text = Pattern.compile("\\b" + Pattern.quote(name) + "\\b", Pattern.CASE_INSENSITIVE)
+                    .matcher(text)
+                    .replaceAll("[name]");
+        }
+        return text;
     }
 }

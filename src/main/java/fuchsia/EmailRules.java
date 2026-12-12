@@ -1,5 +1,6 @@
 package fuchsia;
 
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -43,6 +44,37 @@ final class EmailRules {
 
     /** In a "wrote:" line, the name sits between the time and the <email> (group 1) */
     static final Pattern NAME_IN_WROTE_LINE = Pattern.compile("(?:AM|PM),?\\s+(.+?)\\s*<", CI);
+
+    // ---------- step 3: cleaning ----------
+
+    /** A short greeting line: "Hi Marcus,", "Dear Sofia,", "Hello,", "Good morning!" */
+    static final Pattern GREETING_LINE = Pattern.compile(
+            "^(hi|hello|hey|dear|good (morning|afternoon|evening)|greetings)\\b[^.!?\\n]{0,40}[,!:]?$", CI);
+
+    /** The name in a greeting (group 1). Only the greeting word ignores case; the name must be Capitalized. */
+    static final Pattern GREETING_NAME = Pattern.compile("^(?i:hi|hello|hey|dear)\\s+([A-Z][a-z]+)");
+
+    /** A line that is ONLY a sign-off: everything from here down is signature */
+    static final Pattern SIGN_OFF_LINE = Pattern.compile(
+            "^(thanks|thank you|many thanks|thanks again|thanks so much|cheers|best|best regards|kind regards"
+            + "|warm regards|warmest regards|regards|sincerely|all the best|take care)[,.!]*$", CI);
+
+    /** Phone signatures: "Sent from my iPhone" */
+    static final Pattern SENT_FROM_LINE = Pattern.compile("^sent from my .*$", CI);
+
+    /** Attachment placeholders left in the text: "<Jennifer Mojado.png>" */
+    static final Pattern ATTACHMENT_LINE = Pattern.compile("^<[^<>]+\\.(png|jpe?g|gif|pdf|heic|docx?)>$", CI);
+
+    /** Personal info swapped for placeholders, in this order (emails first: they contain names and digits) */
+    static final Pattern STREET_ADDRESS = Pattern.compile(
+            "\\b\\d{1,5}\\s+(?:[A-Z][a-z]+\\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Crescent|Cres"
+            + "|Boulevard|Blvd|Lane|Ln|Way|Court|Ct|Place|Pl)\\b\\.?(?:\\s+(?:NE|NW|SE|SW|N|S|E|W)\\b)?");
+    static final Pattern POSTAL_CODE = Pattern.compile("\\b[A-Z]\\d[A-Z]\\s?\\d[A-Z]\\d\\b");   // Canadian
+    static final Pattern ORDER_NUMBER = Pattern.compile("#\\s?[A-Za-z]*-?\\d{3,}");
+    static final Pattern PHONE = Pattern.compile("(\\+?1[\\s.-]?)?\\(?\\b\\d{3}\\)?[\\s.-]?\\d{3}[\\s.-]?\\d{4}\\b");
+
+    /** Words in sender names that aren't personal ("Team Fuchsia", "Fuchsia Shoes"): never redacted */
+    static final Set<String> NOT_NAMES = Set.of("team", "fuchsia", "shoes", "customer", "care", "sizing");
 
     private EmailRules() {}
 }
