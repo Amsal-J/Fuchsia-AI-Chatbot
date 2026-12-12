@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import java.util.List;
 
 /**
  * The .eml parser, one step at a time. Real customer emails never go in here:
@@ -29,6 +30,23 @@ class EmailQaParserTest {
 
     private static EmailQaParser.Email read(String raw) {
         return EmailQaParser.readEmail(bytes(raw));
+    }
+
+    private static List<ThreadMessage> split(String name, byte[] raw) {
+        return EmailQaParser.splitThread(EmailQaParser.readEmail(raw));
+    }
+
+    /** Splits plain text as if it came from an email sent by `fromAddress`. */
+    private static List<ThreadMessage> splitText(String fromAddress, String text) {
+        return EmailQaParser.splitThread(new EmailQaParser.Email(fromAddress, null, text));
+    }
+
+    private static List<String> senders(List<ThreadMessage> messages) {
+        return messages.stream().map(ThreadMessage::senderAddress).toList();
+    }
+
+    private static List<Boolean> teamFlags(List<ThreadMessage> messages) {
+        return messages.stream().map(ThreadMessage::fromTeam).toList();
     }
 
     // ---------- step 1: readEmail, with the samples ----------
@@ -182,5 +200,179 @@ class EmailQaParserTest {
     void html_ampersandIsDecodedLast() {
         // "&amp;lt;" is the text "&lt;", not "<"
         assertEquals("&lt;", EmailQaParser.htmlToText("&amp;lt;"));
+    }
+
+    // ---------- step 2: splitThread, with the samples ----------
+
+    @Test
+    void gmailSample_splitsIntoFourMessages_oldestFirst() throws IOException {
+        List<ThreadMessage> messages = split("gmail", sample("sample-gmail-long-thread.eml"));
+
+        assertEquals(List.of("marcus.delgado87@example.com", "team@fuchsiashoes.com",
+                "marcus.delgado87@example.com", "team@fuchsiashoes.com"), senders(messages));
+        assertEquals(List.of(false, true, false, true), teamFlags(messages));
+        assertEquals("Marcus Delgado", messages.get(0).senderName(), "name from the wrapped wrote: line");
+        assertEquals("Team Fuchsia", messages.get(1).senderName());
+    }
+
+    @Test
+    void gmailSample_bodiesHaveNoQuoteMarkersOrSeparators() throws IOException {
+        List<ThreadMessage> messages = split("gmail", sample("sample-gmail-long-thread.eml"));
+
+        assertTrue(messages.get(0).body().startsWith("Hello,"), messages.get(0).body());
+        assertTrue(messages.get(0).body().endsWith("Sent from my Android"));
+        assertTrue(messages.get(3).body().startsWith("Hi Marcus,\n\nYes, you can exchange"));
+        for (ThreadMessage m : messages) {
+            assertFalse(m.body().contains("wrote:"), "separator leaked into: " + m.body());
+            assertFalse(m.body().lines().anyMatch(line -> line.startsWith(">")), "quote marker left in: " + m.body());
+        }
+    }
+
+    @Test
+    void outlookSample_splitsOnHeaderBlocks_andSpotsTheTeamByDomain() throws IOException {
+        List<ThreadMessage> messages = split("outlook", sample("sample-outlook-html-only.eml"));
+
+        assertEquals(List.of("s.lindqvist@example.org", "s.lindqvist@example.org",
+                "d.okafor@fuchsiashoes.com", "s.lindqvist@example.org"), senders(messages));
+        assertEquals(List.of(false, false, true, false), teamFlags(messages));
+        assertEquals("Daniel Okafor", messages.get(2).senderName());
+        assertTrue(messages.get(2).body().startsWith("Dear Sofia,"), messages.get(2).body());
+        assertTrue(messages.get(0).body().startsWith("Hello,\nI have quite wide feet"), messages.get(0).body());
+    }
+
+    @Test
+    void outlookSample_headerLinesAreSkipped() throws IOException {
+        for (ThreadMessage m : split("outlook", sample("sample-outlook-html-only.eml"))) {
+            assertFalse(m.body().contains("Sent:"), "header leaked into: " + m.body());
+            assertFalse(m.body().contains("Subject:"), "header leaked into: " + m.body());
+            assertFalse(m.body().startsWith("From:"), "header leaked into: " + m.body());
+        }
+    }
+
+    // ---------- step 2: splitThread, edge cases ----------
+
+    @Test
+    void emailWithNoReplies_isOneMessageFromTheHeaderSender() {
+        List<ThreadMessage> messages = splitText("customer@example.com", "Do you ship to Canada?\n\nThanks");
+
+        assertEquals(1, messages.size());
+        assertEquals("customer@example.com", messages.get(0).senderAddress());
+        assertFalse(messages.get(0).fromTeam());
+        assertEquals("Do you ship to Canada?\n\nThanks", messages.get(0).body());
+    }
+
+    @Test
+    void wrappedWroteLine_isJoined_andNeverEndsUpInABody() {
+        List<ThreadMessage> messages = splitText("team@fuchsiashoes.com", """
+                Yes we do.
+
+                On Mon, Mar 2, 2026 at 10:14 AM Pat Example <pat@example.com>
+                wrote:
+
+                > Do you ship to Canada?
+                """);
+
+        assertEquals(List.of("pat@example.com", "team@fuchsiashoes.com"), senders(messages));
+        assertEquals("Do you ship to Canada?", messages.get(0).body());
+        assertEquals("Pat Example", messages.get(0).senderName());
+        assertEquals("Yes we do.", messages.get(1).body());
+    }
+
+    @Test
+    void wroteLineWithAQuotedAddress_givesNoName() {
+        // The iPhone style: On <date>, "team@..." <team@...> wrote:
+        List<ThreadMessage> messages = splitText("customer@example.com", """
+                Thanks!
+
+                > On May 14, 2020, at 4:17 AM, "team@fuchsiashoes.com" <team@fuchsiashoes.com> wrote:
+                > We ship worldwide.
+                """);
+
+        assertEquals("team@fuchsiashoes.com", messages.get(0).senderAddress());
+        assertNull(messages.get(0).senderName());
+        assertTrue(messages.get(0).fromTeam());
+    }
+
+    @Test
+    void originalMessageMarker_andHeaderBlock_startANewMessage() {
+        List<ThreadMessage> messages = splitText("team@fuchsiashoes.com", """
+                We can do that.
+
+                Original Message:
+                From: Pat Example <pat@example.com>
+                Date: Wed, May 13, 2020 at 8:31 PM
+                Subject: My purchase.
+                To: <team@fuchsiashoes.com>
+
+                Can I exchange my order?
+                """);
+
+        assertEquals(List.of("pat@example.com", "team@fuchsiashoes.com"), senders(messages));
+        assertEquals("Can I exchange my order?", messages.get(0).body());
+        assertEquals("We can do that.", messages.get(1).body(), "the marker line is dropped");
+    }
+
+    @Test
+    void fromInTheMiddleOfASentence_doesNotSplit() {
+        // Not followed by a Sent:/Date: line, so it's just text
+        List<ThreadMessage> messages = splitText("customer@example.com", """
+                From: my experience, sizes run small.
+                Should I go up half a size?
+                """);
+
+        assertEquals(1, messages.size());
+        assertTrue(messages.get(0).body().startsWith("From: my experience"));
+    }
+
+    @Test
+    void headerBlockAtTheVeryEnd_doesNotCrash() {
+        List<ThreadMessage> messages = assertDoesNotThrow(() -> splitText("team@fuchsiashoes.com", """
+                Sure thing.
+
+                From: Pat Example <pat@example.com>
+                Sent: Friday, March 6, 2026 2:17 PM
+                Subject: Hi"""));
+
+        assertEquals(1, messages.size(), "the header block has no body, so it's dropped");
+        assertEquals("Sure thing.", messages.get(0).body());
+    }
+
+    @Test
+    void dividerLines_areDropped() {
+        List<ThreadMessage> messages = splitText("customer@example.com", """
+                Hello
+                ________________________________
+                -----Original Message-----
+                there
+                """);
+
+        assertEquals("Hello\nthere", messages.get(0).body());
+    }
+
+    // ---------- step 2: small helpers ----------
+
+    @Test
+    void isTeam_matchesTheDomainExactly() {
+        assertTrue(EmailQaParser.isTeam("team@fuchsiashoes.com"));
+        assertTrue(EmailQaParser.isTeam("D.Okafor@FuchsiaShoes.com"), "case doesn't matter");
+        assertFalse(EmailQaParser.isTeam("someone@notfuchsiashoes.com"), "the @ is part of the check");
+        assertFalse(EmailQaParser.isTeam("fuchsiashoes.com@example.com"));
+        assertFalse(EmailQaParser.isTeam(null));
+    }
+
+    @Test
+    void addressIn_prefersTheAngleBracketAddress() {
+        assertEquals("real@example.com", EmailQaParser.addressIn("\"shown@example.com\" <Real@Example.com>"));
+        assertEquals("bare@example.com", EmailQaParser.addressIn("write to bare@example.com please"));
+        assertNull(EmailQaParser.addressIn("no address here"));
+    }
+
+    @Test
+    void nameFromFromLine_keepsOnlyARealName() {
+        assertEquals("Daniel Okafor", EmailQaParser.nameFromFromLine("Daniel Okafor <d.okafor@fuchsiashoes.com>"));
+        assertEquals("Pat Example", EmailQaParser.nameFromFromLine("\"Pat Example\" <pat@example.com>"));
+        assertEquals("Pat Example", EmailQaParser.nameFromFromLine("Pat Example"));
+        assertNull(EmailQaParser.nameFromFromLine("<pat@example.com>"));
+        assertNull(EmailQaParser.nameFromFromLine("\"team@fuchsiashoes.com\" <team@fuchsiashoes.com>"));
     }
 }
