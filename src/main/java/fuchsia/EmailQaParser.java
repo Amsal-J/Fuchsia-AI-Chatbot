@@ -9,12 +9,12 @@ import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
-
-import org.w3c.dom.Text;
-
 import java.util.Locale;
+import java.util.Collections;
+import java.util.regex.Matcher;
 
 /**
  * The real .eml parser: raw email bytes in, cleaned question/answer pairs out.
@@ -106,5 +106,115 @@ public class EmailQaParser implements QaParser {
                 .replace("&amp;", "&"); // last, so "&amp;lt;" stays "&lt;"
     }
 
-    
+        // ---------- step 2: split the thread into messages ----------
+
+    /** One message per sender in the thread, OLDEST first. Messages with no text are dropped. */
+    static List<ThreadMessage> splitThread(Email email) {
+        List<ThreadMessage> newestFirst = new ArrayList<>();
+
+        List<String> lines = new ArrayList<>();  // lines variable to store cleaned lines
+        for (String line: email.text().lines().toList()) {  // per line from the line split text
+            lines.add(EmailRules.QUOTE_PREFIX.matcher(line).replaceFirst(""));  // add the cleaned lines to lines without their quote markers
+        }
+
+        // The message being built: it starts as the newest one, sent by the email's own From header
+        String address = email.fromAddress();
+        String name = email.fromName();
+        List<String> body = new ArrayList<>();
+
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+
+            if (EmailRules.WROTE_START.matcher(line).matches()
+                    && !EmailRules.WROTE_LINE.matcher(line).matches()
+                    && i + 1 < lines.size()) {
+                String joined = line + " " + lines.get(i + 1);
+                if (EmailRules.WROTE_LINE.matcher(joined).matches()) {
+                    line = joined;
+                    i++;
+                }
+            }
+
+            if (EmailRules.WROTE_LINE.matcher(line).matches()) {
+                finish(newestFirst, address, name, body);
+                address = addressIn(line);
+                name = nameFromWroteLine(line);
+                body = new ArrayList<>();
+                continue;
+            }
+
+            Matcher from = EmailRules.FROM_LINE.matcher(line);
+            if (from.matches()
+                    && addressIn(line) != null
+                    && i + 1 < lines.size()
+                    && EmailRules.SENT_OR_DATE_LINE.matcher(lines.get(i + 1)).matches()) {
+                finish(newestFirst, address, name, body);
+                address = addressIn(line);
+                name = nameFromFromLine(from.group(1));
+                body = new ArrayList<>();
+                while (i + 1 < lines.size()
+                            && EmailRules.HEADER_LINE.matcher(lines.get(i + 1)).matches()) {
+                    i++;
+                }
+                continue;
+            }
+
+            if (EmailRules.DIVIDER_LINE.matcher(line).matches()) {
+                continue;
+            }
+
+            body.add(line);
+        }
+
+        finish(newestFirst, address, name, body);
+
+        Collections.reverse(newestFirst);
+        return newestFirst;
+    }
+
+    /** Adds the message to the list unless its body is empty. */
+    private static void finish(List<ThreadMessage> list, String address, String name, List<String> body) {
+        String text = String.join("\n", body).strip();
+        if (text.isBlank()) {
+            return;   // e.g. a separator straight after another one
+        }
+        list.add(new ThreadMessage(address, name, isTeam(address), text));
+    }
+
+    /** True when the address belongs to the team's domain. */
+    static boolean isTeam(String address) {
+        return address != null
+                && address.toLowerCase(Locale.ROOT).endsWith("@" + EmailRules.TEAM_DOMAIN);
+    }
+
+    /** The email address in a line: the one in <angle brackets> if there is one, else any bare address. Null if none. */
+    static String addressIn(String line) {
+        Matcher angle = EmailRules.ANGLE_ADDRESS.matcher(line);
+        if (angle.find()) {
+            return angle.group(1).toLowerCase(Locale.ROOT);
+        }
+        Matcher bare = EmailRules.ADDRESS.matcher(line);
+        if (bare.find()) {
+            return bare.group().toLowerCase(Locale.ROOT);
+        }
+        return null;
+    }
+
+    /** "Daniel Okafor <d.okafor@...>" -> "Daniel Okafor". Null if there's no real name (just an address). */
+    static String nameFromFromLine(String value) {
+        int bracket = value.indexOf('<');
+        String name = (bracket >= 0 ? value.substring(0, bracket) : value)
+                .replace("\"", "")
+                .strip();
+        if (name.isBlank() || name.contains("@")) {
+            return null;
+        }
+        return name;
+    }
+
+    /** "On Wed, Mar 4, 2026 at 9:41 AM Marcus Delgado <...> wrote:" -> "Marcus Delgado". Null if not found. */
+    static String nameFromWroteLine(String line) {
+        Matcher m = EmailRules.NAME_IN_WROTE_LINE.matcher(line);
+        return m.find() ? nameFromFromLine(m.group(1)) : null;
+    }
 }
