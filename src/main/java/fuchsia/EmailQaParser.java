@@ -20,9 +20,7 @@ import java.util.regex.Matcher;
 import java.util.Comparator;
 import java.util.regex.Pattern;
 
-/**
- * The real .eml parser: raw email bytes in, cleaned question/answer pairs out.
- */
+/** The real .eml parser: raw email bytes in, cleaned question/answer pairs out. */
 public class EmailQaParser implements QaParser {
 
     /** What step 1 pulls out of the raw file: who sent the newest message, and the whole thread as plain text. */
@@ -31,7 +29,18 @@ public class EmailQaParser implements QaParser {
 
     @Override
     public List<QaPair> parse(byte[] content) {
-        throw new UnsupportedOperationException("Parser not built yet (Stage 3)"); // wired up in step 4
+        Email email = readEmail(content);
+        List<ThreadMessage> messages = splitThread(email);
+        Set<String> names = collectNames(messages);
+        List<ThreadMessage> cleanedMessages = new ArrayList<>();
+        for (ThreadMessage message : messages) {
+            String body = clean(message.body(), names);
+            if (body.isBlank()) {
+                continue;
+            }
+            cleanedMessages.add(new ThreadMessage(message.senderAddress(), message.senderName(), message.fromTeam(), body));
+        }
+        return pairUp(cleanedMessages);
     }
 
     // ---------- step 1: read the .eml ----------
@@ -317,5 +326,37 @@ public class EmailQaParser implements QaParser {
                     .replaceAll("[name]");
         }
         return text;
+    }
+
+    // ---------- step 4: pair questions with answers ----------
+
+    /** Customer message(s) followed by team reply(ies) = one pair. Unanswered messages at the end are dropped. */
+    static List<QaPair> pairUp(List<ThreadMessage> messages) {
+        List<QaPair> pairs = new ArrayList<>();
+        List<String> question = new ArrayList<>();
+        List<String> answer = new ArrayList<>();
+
+        for (ThreadMessage message : messages) {
+            if (!message.fromTeam()) {
+                if (!answer.isEmpty()) {
+                    emitPair(pairs, question, answer);
+                    question.clear();
+                    answer.clear();
+                }
+                question.add(message.body());
+            } else if (!question.isEmpty()) {
+                answer.add(message.body());
+            }
+        }
+
+        emitPair(pairs, question, answer);
+        return pairs;
+    }
+
+    /** Adds the pair, but only if it has both a question and an answer. Merged messages are separated by a blank line. */
+    private static void emitPair(List<QaPair> pairs, List<String> question, List<String> answer) {
+        if (!question.isEmpty() && !answer.isEmpty()) {
+            pairs.add(new QaPair(String.join("\n\n", question), String.join("\n\n", answer)));
+        }
     }
 }
