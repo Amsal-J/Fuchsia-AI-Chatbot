@@ -16,6 +16,7 @@
       <!-- Both tabs live on this one page; app.ts shows one section and hides the other -->
       <button type="button" id="tab-upload" class="tab tab-active" aria-current="page">File Upload</button>
       <button type="button" id="tab-review" class="tab">File Review</button>
+      <button type="button" id="tab-approved" class="tab">Approved</button>
     </nav>
   </header>
 
@@ -39,6 +40,16 @@
     </div>
     <p id="review-status" class="review-status" aria-live="polite"></p>
     <ul id="review-list" class="review-list"></ul>
+  </main>
+
+  <!-- Tab 3: the pairs already approved, read-only (no buttons) -->
+  <main id="approved-section" class="review-section" hidden>
+    <div class="review-toolbar">
+      <h1 class="review-title">Approved pairs</h1>
+      <button type="button" id="approved-refresh" class="review-refresh">Refresh</button>
+    </div>
+    <p id="approved-status" class="review-status" aria-live="polite"></p>
+    <ul id="approved-list" class="review-list"></ul>
   </main>
 
   <script src="app.js"></script>

@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import fuchsia.grpc.ListApprovedRequest;
+import fuchsia.grpc.ListApprovedResponse;
 
 /** The review endpoints of the web server, against a fake gRPC ReviewService (no database needed). */
 class WebServerReviewTest {
@@ -45,6 +47,15 @@ class WebServerReviewTest {
             out.onNext(ListPendingResponse.newBuilder()
                     .addEntries(PendingEntry.newBuilder().setId("entry-1").setDocumentId("doc-1")
                             .setFilename("a.eml").setQuestion("What are your hours?").setAnswer("9 to 5"))
+                    .build());
+            out.onCompleted();
+        }
+
+        @Override
+        public void listApproved(ListApprovedRequest request, StreamObserver<ListApprovedResponse> out) {
+            out.onNext(ListApprovedResponse.newBuilder()
+                    .addEntries(PendingEntry.newBuilder().setId("entry-9").setDocumentId("doc-2")
+                            .setFilename("b.eml").setQuestion("Do you ship to Canada?").setAnswer("Yes"))
                     .build());
             out.onCompleted();
         }
@@ -170,10 +181,27 @@ class WebServerReviewTest {
     }
 
     @Test
-    void pageHasTheReviewTab() throws Exception {
+    void approved_returnsTheApprovedEntriesAsJson() throws Exception {
+        HttpResponse<String> response = get("/api/approved");
+
+        assertEquals(200, response.statusCode());
+        List<?> entries = new ObjectMapper().readValue(response.body(), List.class);
+        assertEquals(List.of(Map.of("id", "entry-9", "documentId", "doc-2", "filename", "b.eml",
+                "question", "Do you ship to Canada?", "answer", "Yes")), entries);
+    }
+
+    @Test
+    void approved_isReadOnly() throws Exception {
+        assertEquals(405, post("/api/approved").statusCode());
+    }
+
+    @Test
+    void pageHasAllThreeTabs() throws Exception {
         String page = get("/").body();
 
         assertTrue(page.contains("id=\"tab-review\""));
         assertTrue(page.contains("id=\"review-section\""));
+        assertTrue(page.contains("id=\"tab-approved\""));
+        assertTrue(page.contains("id=\"approved-section\""));
     }
 }

@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import fuchsia.grpc.ListApprovedRequest;
 
 /** The review tab's gRPC service against a real PostgreSQL. */
 class ReviewServiceImplTest {
@@ -66,6 +67,14 @@ class ReviewServiceImplTest {
         return stub.listPending(ListPendingRequest.getDefaultInstance()).getEntriesList();
     }
 
+    private List<PendingEntry> approved() {
+        return stub.listApproved(ListApprovedRequest.getDefaultInstance()).getEntriesList();
+    }
+
+    private static List<String> idsOf(List<PendingEntry> entries) {
+        return entries.stream().map(PendingEntry::getId).toList();
+    }
+
     private static ApproveRequest approveRequest(Object entryId) {
         return ApproveRequest.newBuilder().setEntryId(entryId.toString()).build();
     }
@@ -109,6 +118,44 @@ class ReviewServiceImplTest {
         TestDatabase.update("UPDATE qa_entries SET process_status = 'processed' WHERE id = ?", approved);
 
         assertEquals(List.of(waiting.toString()), pending().stream().map(PendingEntry::getId).toList());
+    }
+
+    // ---------- listApproved ----------
+
+    @Test
+    void listApproved_isEmpty_untilSomethingIsApproved() throws SQLException {
+        insertEntry(insertDocument("a.eml"), "What are your hours?", "9 to 5");
+
+        assertTrue(approved().isEmpty());
+    }
+
+    @Test
+    void approving_movesAnEntryFromPendingToApproved() throws SQLException {
+        UUID doc = insertDocument("a.eml");
+        UUID hours = insertEntry(doc, "What are your hours?", "9 to 5");
+        UUID shipping = insertEntry(doc, "Do you ship to Canada?", "Yes");
+
+        stub.approve(approveRequest(hours));
+
+        assertEquals(List.of(shipping.toString()), idsOf(pending()));
+        assertEquals(List.of(hours.toString()), idsOf(approved()));
+        PendingEntry entry = approved().get(0);
+        assertEquals("a.eml", entry.getFilename());
+        assertEquals("What are your hours?", entry.getQuestion());
+        assertEquals("9 to 5", entry.getAnswer());
+    }
+
+    @Test
+    void rejectingAnEmail_alsoRemovesItsApprovedPairs() throws SQLException {
+        // Reject deletes the whole document, so its already-approved pairs go with it
+        UUID doc = insertDocument("a.eml");
+        UUID approvedEarlier = insertEntry(doc, "What are your hours?", "9 to 5");
+        UUID stillPending = insertEntry(doc, "Do you ship to Canada?", "Yes");
+        stub.approve(approveRequest(approvedEarlier));
+
+        stub.reject(rejectRequest(stillPending));
+
+        assertTrue(approved().isEmpty());
     }
 
     // ---------- approve ----------

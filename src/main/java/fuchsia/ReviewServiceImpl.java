@@ -18,6 +18,10 @@ import java.util.UUID;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import fuchsia.grpc.ListApprovedRequest;
+import fuchsia.grpc.ListApprovedResponse;
+import java.util.ArrayList;
+import java.util.List;
 
 /** The review tab's database work: list unprocessed pairs, approve one, reject a whole email. */
 public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
@@ -27,7 +31,7 @@ public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
     private static final String LIST_SQL =
             "SELECT e.id, e.document_id, d.filename, e.question, e.answer "
             + "FROM qa_entries e JOIN documents d ON d.id = e.document_id "
-            + "WHERE e.process_status = 'unprocessed' "
+            + "WHERE e.process_status = ? "
             + "ORDER BY e.created_at, e.id";
 
     private static final String APPROVE_SQL =
@@ -45,24 +49,45 @@ public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
 
     @Override
     public void listPending(ListPendingRequest request, StreamObserver<ListPendingResponse> responseObserver) {
-        ListPendingResponse.Builder response = ListPendingResponse.newBuilder();
-        try (Connection connection = dataSource.getConnection();
-                PreparedStatement statement = connection.prepareStatement(LIST_SQL);
-                ResultSet results = statement.executeQuery()) {
-            while (results.next()) {
-                response.addEntries(PendingEntry.newBuilder()
-                        .setId(results.getString("id"))
-                        .setDocumentId(results.getString("document_id"))
-                        .setFilename(results.getString("filename"))
-                        .setQuestion(results.getString("question"))
-                        .setAnswer(results.getString("answer")));
-            }
+        try {
+            List<PendingEntry> entries = entriesWithStatus("unprocessed");
+            responseObserver.onNext(ListPendingResponse.newBuilder().addAllEntries(entries).build());
+            responseObserver.onCompleted();
         } catch (SQLException e) {
             fail(responseObserver, "list pending entries", e);
-            return;
         }
-        responseObserver.onNext(response.build());
-        responseObserver.onCompleted();
+    }
+
+    @Override
+    public void listApproved(ListApprovedRequest request, StreamObserver<ListApprovedResponse> responseObserver) {
+        try {
+            List<PendingEntry> entries = entriesWithStatus("processed");
+            responseObserver.onNext(ListApprovedResponse.newBuilder().addAllEntries(entries).build());
+            responseObserver.onCompleted();
+        } catch (SQLException e) {
+            fail(responseObserver, "list approved entries", e);
+        }
+    }
+
+    /** Shared by both lists: "unprocessed" = waiting for review, "processed" = approved. */
+    private List<PendingEntry> entriesWithStatus(String status) throws SQLException {
+        List<PendingEntry> entries = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(LIST_SQL)) {
+            statement.setString(1, status);
+            try (ResultSet results = statement.executeQuery()) {
+                while (results.next()) {
+                    entries.add(PendingEntry.newBuilder()
+                            .setId(results.getString("id"))
+                            .setDocumentId(results.getString("document_id"))
+                            .setFilename(results.getString("filename"))
+                            .setQuestion(results.getString("question"))
+                            .setAnswer(results.getString("answer"))
+                            .build());
+                }
+            }
+        }
+        return entries;
     }
 
     @Override

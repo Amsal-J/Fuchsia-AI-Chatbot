@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import fuchsia.grpc.ListApprovedRequest;
 
 /**
  * The client-facing web server. It does two jobs:
@@ -100,6 +101,7 @@ public class WebServer {
         HttpServer server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
         server.createContext("/api/upload", exchange -> handleUpload(exchange, stub));
         server.createContext("/api/review", exchange -> handleReview(exchange, reviewStub));
+        server.createContext("/api/approved", exchange -> handleApproved(exchange, reviewStub));
         server.createContext("/", WebServer::handleStatic);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor()); // one thread per request
         server.start();
@@ -209,17 +211,7 @@ public class WebServer {
                         sendText(exchange, 405, "Only GET is allowed.");
                         return;
                     }
-                    List<Map<String, String>> entries = new ArrayList<>();
-                    for (PendingEntry entry : timed.listPending(ListPendingRequest.getDefaultInstance()).getEntriesList()) {
-                        Map<String, String> json = new LinkedHashMap<>();
-                        json.put("id", entry.getId());
-                        json.put("documentId", entry.getDocumentId());
-                        json.put("filename", entry.getFilename());
-                        json.put("question", entry.getQuestion());
-                        json.put("answer", entry.getAnswer());
-                        entries.add(json);
-                    }
-                    send(exchange, 200, "application/json; charset=utf-8", JSON.writeValueAsBytes(entries));
+                    sendEntries(exchange, timed.listPending(ListPendingRequest.getDefaultInstance()).getEntriesList());
                     return;
                 }
 
@@ -257,6 +249,53 @@ public class WebServer {
         } finally {
             exchange.close();
         }
+    }
+
+    // ---------- GET /api/approved (Approved tab) ----------
+
+    /** GET /api/approved -> 200 JSON in the same shape as /api/review. Read-only. */
+    static void handleApproved(HttpExchange exchange, ReviewServiceGrpc.ReviewServiceBlockingStub stub) throws IOException {
+        try {
+            if (stub == null) {
+                sendText(exchange, 503, "the review service is not running right now.");
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendText(exchange, 405, "Only GET is allowed.");
+                return;
+            }
+            try {
+                sendEntries(exchange, stub.withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+                        .listApproved(ListApprovedRequest.getDefaultInstance()).getEntriesList());
+            } catch (StatusRuntimeException e) {
+                log.warn("gRPC listApproved failed: {}", e.getStatus());
+                if (e.getStatus().getCode() == io.grpc.Status.Code.UNAVAILABLE) {
+                    sendText(exchange, 503, "the review service is not running right now.");
+                } else {
+                    sendText(exchange, 500, "the approved pairs could not be loaded.");
+                }
+            }
+        } catch (RuntimeException e) {
+            log.error("Approved request failed unexpectedly", e);
+            sendText(exchange, 500, "the approved pairs could not be loaded.");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    /** Both lists go to the page as [{id, documentId, filename, question, answer}, ...]. */
+    private static void sendEntries(HttpExchange exchange, List<PendingEntry> entries) throws IOException {
+        List<Map<String, String>> json = new ArrayList<>();
+        for (PendingEntry entry : entries) {
+            Map<String, String> item = new LinkedHashMap<>();
+            item.put("id", entry.getId());
+            item.put("documentId", entry.getDocumentId());
+            item.put("filename", entry.getFilename());
+            item.put("question", entry.getQuestion());
+            item.put("answer", entry.getAnswer());
+            json.add(item);
+        }
+        send(exchange, 200, "application/json; charset=utf-8", JSON.writeValueAsBytes(json));
     }
 
     // ---------- GET: the page itself ----------

@@ -182,29 +182,43 @@ function formatSize(bytes: number): string {
 // Tabs
 // ======================================================================
 
-const uploadTab = requireElement("tab-upload", HTMLButtonElement);
-const reviewTab = requireElement("tab-review", HTMLButtonElement);
-const uploadSection = requireElement("upload-section", HTMLElement);
-const reviewSection = requireElement("review-section", HTMLElement);
+type TabName = "upload" | "review" | "approved";
 
-function showTab(tab: "upload" | "review"): void {
-  const review = tab === "review";
-  uploadSection.hidden = review;
-  reviewSection.hidden = !review;
-  uploadTab.classList.toggle("tab-active", !review);
-  reviewTab.classList.toggle("tab-active", review);
-  if (review) {
-    uploadTab.removeAttribute("aria-current");
-    reviewTab.setAttribute("aria-current", "page");
-    void loadReview();
-  } else {
-    reviewTab.removeAttribute("aria-current");
-    uploadTab.setAttribute("aria-current", "page");
+// Each tab: its button, its section, and what to load when it opens
+const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; onOpen?: () => Promise<void> }> = {
+  upload: {
+    button: requireElement("tab-upload", HTMLButtonElement),
+    section: requireElement("upload-section", HTMLElement)
+  },
+  review: {
+    button: requireElement("tab-review", HTMLButtonElement),
+    section: requireElement("review-section", HTMLElement),
+    onOpen: () => loadReview()
+  },
+  approved: {
+    button: requireElement("tab-approved", HTMLButtonElement),
+    section: requireElement("approved-section", HTMLElement),
+    onOpen: () => loadApproved()
   }
+};
+
+function showTab(name: TabName): void {
+  for (const [key, tab] of Object.entries(tabs) as [TabName, (typeof tabs)[TabName]][]) {
+    const active = key === name;
+    tab.section.hidden = !active;
+    tab.button.classList.toggle("tab-active", active);
+    if (active) {
+      tab.button.setAttribute("aria-current", "page");
+    } else {
+      tab.button.removeAttribute("aria-current");
+    }
+  }
+  void tabs[name].onOpen?.();
 }
 
-uploadTab.addEventListener("click", () => showTab("upload"));
-reviewTab.addEventListener("click", () => showTab("review"));
+for (const name of Object.keys(tabs) as TabName[]) {
+  tabs[name].button.addEventListener("click", () => showTab(name));
+}
 
 // ======================================================================
 // File Review tab
@@ -240,7 +254,7 @@ async function loadReview(): Promise<void> {
       return;
     }
     const entries = (await response.json()) as PendingEntry[];
-    reviewList.replaceChildren(...entries.map(renderEntry));
+    reviewList.replaceChildren(...entries.map((entry) => renderEntry(entry, true)));
     setReviewStatus(entries.length === 0
       ? "Nothing to review. New emails show up here after they're split (about a minute after upload)."
       : entries.length + " pair(s) waiting for review.", "ok");
@@ -251,7 +265,8 @@ async function loadReview(): Promise<void> {
   }
 }
 
-function renderEntry(entry: PendingEntry): HTMLLIElement {
+// withButtons = false for the read-only Approved tab
+function renderEntry(entry: PendingEntry, withButtons: boolean): HTMLLIElement {
   const card = document.createElement("li");
   card.className = "review-card";
   card.dataset.documentId = entry.documentId;
@@ -261,6 +276,10 @@ function renderEntry(entry: PendingEntry): HTMLLIElement {
   source.textContent = entry.filename;   // textContent everywhere: this text came from customer emails
 
   card.append(source, block("Question", entry.question), block("Answer", entry.answer));
+
+  if (!withButtons) {
+    return card;
+  }
 
   const actions = document.createElement("div");
   actions.className = "review-actions";
@@ -274,7 +293,7 @@ function renderEntry(entry: PendingEntry): HTMLLIElement {
   approve.addEventListener("click", () => act(entry, "approve", card, [approve, reject], message));
   reject.addEventListener("click", () => {
     if (window.confirm("Reject removes the whole email \"" + entry.filename + "\" and every pair from it. "
-        + "Re-upload it once the rules are fixed. Continue?")) {
+      + "Re-upload it once the rules are fixed. Continue?")) {
       void act(entry, "reject", card, [approve, reject], message);
     }
   });
@@ -282,7 +301,7 @@ function renderEntry(entry: PendingEntry): HTMLLIElement {
 }
 
 async function act(entry: PendingEntry, action: "approve" | "reject", card: HTMLLIElement,
-                   buttons: HTMLButtonElement[], message: HTMLSpanElement): Promise<void> {
+  buttons: HTMLButtonElement[], message: HTMLSpanElement): Promise<void> {
   buttons.forEach((b) => (b.disabled = true));
   try {
     const response = await fetch(REVIEW_URL + "/" + encodeURIComponent(entry.id) + "/" + action, { method: "POST" });
@@ -344,4 +363,43 @@ async function reasonFrom(response: Response): Promise<string> {
     // fall back to the status code below
   }
   return reason === "" ? "server responded with status " + response.status + "." : reason;
+}
+
+// ======================================================================
+// Approved tab (read-only)
+// ======================================================================
+// GET /api/approved -> JSON list of approved pairs, same shape as /api/review
+
+const APPROVED_URL = "/api/approved";
+
+const approvedList = requireElement("approved-list", HTMLUListElement);
+const approvedStatus = requireElement("approved-status", HTMLParagraphElement);
+const approvedRefresh = requireElement("approved-refresh", HTMLButtonElement);
+
+approvedRefresh.addEventListener("click", () => void loadApproved());
+
+async function loadApproved(): Promise<void> {
+  approvedRefresh.disabled = true;
+  setStatus(approvedStatus, "Loading...", "ok");
+  try {
+    const response = await fetch(APPROVED_URL);
+    if (!response.ok) {
+      setStatus(approvedStatus, "Could not load approved pairs: " + await reasonFrom(response), "error");
+      return;
+    }
+    const entries = (await response.json()) as PendingEntry[];
+    approvedList.replaceChildren(...entries.map((entry) => renderEntry(entry, false)));
+    setStatus(approvedStatus, entries.length === 0
+      ? "No approved pairs yet. Approve some in the File Review tab."
+      : entries.length + " approved pair(s).", "ok");
+  } catch {
+    setStatus(approvedStatus, "Could not reach the server.", "error");
+  } finally {
+    approvedRefresh.disabled = false;
+  }
+}
+
+function setStatus(element: HTMLParagraphElement, text: string, kind: MessageKind): void {
+  element.textContent = text;
+  element.className = "review-status " + (kind === "ok" ? "status-ok" : "status-error");
 }

@@ -10,6 +10,7 @@ option java_package = "fuchsia.grpc";
 // Only the gRPC server talks to the database; the web server just forwards these calls.
 service ReviewService {
   rpc ListPending(ListPendingRequest) returns (ListPendingResponse);
+  rpc ListApproved(ListApprovedRequest) returns (ListApprovedResponse);
   rpc Approve(ApproveRequest) returns (ApproveResponse);
   // Deletes the whole document the entry came from (and, by cascade, all its entries).
   rpc Reject(RejectRequest) returns (RejectResponse);
@@ -26,6 +27,12 @@ message PendingEntry {
 }
 
 message ListPendingResponse {
+  repeated PendingEntry entries = 1;
+}
+
+message ListApprovedRequest {}
+
+message ListApprovedResponse {
   repeated PendingEntry entries = 1;
 }
 
