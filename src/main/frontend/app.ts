@@ -18,9 +18,9 @@
 // Served and handled by fuchsia.WebServer, which forwards each file to the gRPC server.
 const UPLOAD_URL = "/api/upload";
 
-// Matches FileIngestionClient.MAX_FILE_BYTES (gRPC's 4 MB message limit minus 1 KB).
+// Matches FileIngestionClient.MAX_FILE_BYTES (50 MB, enough for emails with photo attachments).
 // Checked here so oversized files are rejected before they are sent.
-const MAX_FILE_BYTES = 4 * 1024 * 1024 - 1024;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 // ---------- Types ----------
 

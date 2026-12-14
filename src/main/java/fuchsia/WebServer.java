@@ -51,8 +51,10 @@ public class WebServer {
 
     private static final Logger log = LoggerFactory.getLogger(WebServer.class);
 
-    /** Same limit as the test client: gRPC's 4 MB message limit minus room for the filename. */
+    /** Same 50 MB limit as the test client and the page. */
     static final long MAX_FILE_BYTES = FileIngestionClient.MAX_FILE_BYTES;
+
+    private static final String TOO_LARGE = "file is too large (max " + MAX_FILE_BYTES / (1024 * 1024) + " MB).";
 
     /** How long to wait for the gRPC server to answer one upload. */
     static final long GRPC_DEADLINE_SECONDS = 10;
@@ -142,7 +144,7 @@ public class WebServer {
             // Read at most one byte past the limit, so a huge upload can't fill memory.
             byte[] content = exchange.getRequestBody().readNBytes((int) MAX_FILE_BYTES + 1);
             if (content.length > MAX_FILE_BYTES) {
-                sendText(exchange, 413, "file is too large (max 4 MB).");
+                sendText(exchange, 413, TOO_LARGE);
                 return;
             }
 
@@ -155,7 +157,7 @@ public class WebServer {
 
             try {
                 UploadFileResponse response = stub
-                        .withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+                        .withDeadlineAfter(FileIngestionClient.UPLOAD_DEADLINE_SECONDS, TimeUnit.SECONDS)
                         .uploadFile(request);
                 log.info("Forwarded {} ({} bytes) to gRPC: {}", filename, content.length, response.getMessage());
                 sendText(exchange, 200, response.getMessage());
@@ -178,7 +180,7 @@ public class WebServer {
         switch (e.getStatus().getCode()) {
             case INVALID_ARGUMENT -> sendText(exchange, 400, description);   // e.g. "File is empty"
             case ALREADY_EXISTS -> sendText(exchange, 409, description);     // "A file named 'x' already exists"
-            case RESOURCE_EXHAUSTED -> sendText(exchange, 413, "file is too large (max 4 MB).");
+            case RESOURCE_EXHAUSTED -> sendText(exchange, 413, TOO_LARGE);
             case UNAVAILABLE -> sendText(exchange, 503, "the upload service is not running right now.");
             case DEADLINE_EXCEEDED -> sendText(exchange, 504, "the upload timed out.");
             // INTERNAL and anything else: keep server details (paths, exceptions) out of the page.

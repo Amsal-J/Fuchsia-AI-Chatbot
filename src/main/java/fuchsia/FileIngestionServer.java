@@ -14,6 +14,12 @@ public class FileIngestionServer {
 
     private static final Logger log = LoggerFactory.getLogger(FileIngestionServer.class);
 
+    /**
+     * Largest single gRPC message the server accepts: the 50 MB file limit plus 1 MB for the
+     * filename and protobuf overhead. gRPC's default is only 4 MB.
+     */
+    static final int MAX_MESSAGE_BYTES = (int) FileIngestionClient.MAX_FILE_BYTES + 1024 * 1024;
+
     public static void main(String[] args) throws IOException, InterruptedException {
         Server server = start(Shared.GRPC_PORT, Paths.get(Shared.SOURCE_DIR), Database.fromEnvironment());
 
@@ -42,6 +48,7 @@ public class FileIngestionServer {
         Files.createDirectories(targetDir);
 
         ServerBuilder<?> builder = ServerBuilder.forPort(port)
+                .maxInboundMessageSize(MAX_MESSAGE_BYTES)
                 .addService(new FileIngestionServiceImpl(targetDir));
         if (dataSource != null) {
             builder.addService(new ReviewServiceImpl(dataSource));
