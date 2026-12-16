@@ -36,4 +36,12 @@ public record QaPair(String question, String answer) {
 
         return IngestionActivitiesImpl.sha256(combined.getBytes(StandardCharsets.UTF_8));
     }
+
+    /**
+     * The exact text sent to the embedding model: question and answer together,
+     * labelled so the model can tell which part is which.
+     */
+    public String embeddingText() {
+        return "Question: " + question + "\nAnswer: " + answer;
+    }
 }
