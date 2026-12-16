@@ -32,7 +32,9 @@ public class SplittingActivitiesImpl implements SplittingActivities {
             + "RETURNING id";
     private static final String LOAD_SQL = "SELECT content FROM documents WHERE id = ?";
     private static final String STORE_PAIR_SQL = "INSERT INTO qa_entries "
-            + "(document_id, question, answer, fingerprint) VALUES (?, ?, ?, ?) "
+            + "(document_id, question, answer, fingerprint) "
+            + "SELECT ?, ?, ?, ? "
+            + "WHERE NOT EXISTS (SELECT 1 FROM qa_embeddings WHERE fingerprint = ?) "
             + "ON CONFLICT (fingerprint) DO NOTHING";
 
     private final DataSource dataSource;
@@ -99,10 +101,11 @@ public class SplittingActivitiesImpl implements SplittingActivities {
                     insert.setString(2, pair.question());
                     insert.setString(3, pair.answer());
                     insert.setString(4, pair.fingerprint());
+                    insert.setString(5, pair.fingerprint());
                     stored += insert.executeUpdate();
                 }
                 connection.commit();
-                log.info("{} new pair(s) stored, {} duplicate(s) skipped for id {}.", stored, pairs.size() - stored, id);
+                log.info("{} new pair(s) stored, {} duplicate(s) skipped for id {}, already stored or embedded.", stored, pairs.size() - stored, id);
                 return stored;
             } catch (SQLException e) {
                 connection.rollback();
