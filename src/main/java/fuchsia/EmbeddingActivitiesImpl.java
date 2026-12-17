@@ -127,15 +127,16 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
             try (PreparedStatement statement = connection.prepareStatement(STORE_SQL)) {
                 int count = 0;
                 for (int i = 0; i < entries.size(); i++) {
-                    statement.setString(1, entries.get(i).fingerprint());
-                    statement.setString(2, entries.get(i).pair().question());
-                    statement.setString(3, entries.get(i).pair().answer());
+                    Entry entry = entries.get(i);
+                    statement.setString(1, entry.fingerprint());
+                    statement.setString(2, entry.pair().question());
+                    statement.setString(3, entry.pair().answer());
                     statement.setObject(4, new PGvector(vectors.get(i)));
-                    statement.setObject(5, client.model());
+                    statement.setString(5, client.model());
                     count += statement.executeUpdate();
                 }
                 connection.commit();
-                log.info("{} new embedding(s) stored, {} duplicate(s) skipped, already stored or embedded.", count, entries.size() - count);
+                log.info("{} new embedding(s) stored, {} duplicate(s) skipped, already embedded.", count, entries.size() - count);
                 return count;
             } catch (SQLException e) {
                 connection.rollback();
