@@ -15,7 +15,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import java.util.Collection;
 import java.util.Collections;
 
 /** Workflow 2's activities against a real PostgreSQL, with a fake parser standing in for Stage 3. */

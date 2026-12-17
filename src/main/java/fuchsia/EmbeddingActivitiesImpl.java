@@ -3,8 +3,6 @@ package fuchsia;
 import com.pgvector.PGvector;
 import io.temporal.activity.Activity;
 import io.temporal.failure.ApplicationFailure;
-import jakarta.mail.Store;
-
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
