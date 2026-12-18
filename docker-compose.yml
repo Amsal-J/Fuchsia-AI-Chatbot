@@ -81,7 +81,7 @@ services:
     command: ["fuchsia.EmbeddingWorker"]
     env_file:
       - .env
-      - path: .env.openai
+      - path: .env.ai
         required: false
     environment:
       TEMPORAL_ADDRESS: temporal:7233

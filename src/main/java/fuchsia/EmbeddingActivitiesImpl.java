@@ -124,14 +124,14 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
         EmbeddingResult result;
         try {
             result = client.embed(texts);
-        } catch (EmbeddingClientException e) {
+        } catch (AiProviderException e) {
             if (e.retryable()) {
-                throw e;   // rate limit, OpenAI down, network: Temporal retries with backoff
+                throw e;   // rate limit, provider down, network: Temporal retries with backoff
             }
-            // wrong key, no credits, bad request, broken response: retrying can't fix it
+            // wrong key, quota used up, bad request, broken response: retrying can't fix it
             throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), e.type());
         }
-        // Recorded straight away: the money is spent once OpenAI answers, even if a check or the store fails
+        // Recorded straight away: the usage counts once the provider answers, even if a check or the store fails
         recordUsage(result.tokensUsed(), entries.size());
         List<float[]> vectors = result.vectors();
 
@@ -185,8 +185,8 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
     }
 
     /**
-     * One row per successful OpenAI call. If this insert fails, it's logged and the batch carries on:
-     * throwing would make Temporal retry the activity and pay OpenAI a second time over bookkeeping.
+     * One row per successful provider call. If this insert fails, it's logged and the batch carries on:
+     * throwing would make Temporal retry the activity and call the provider a second time over bookkeeping.
      */
     private void recordUsage(long tokens, int entryCount) {
         try (Connection connection = dataSource.getConnection();

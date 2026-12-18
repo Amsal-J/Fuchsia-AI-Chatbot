@@ -1,5 +1,5 @@
--- One row per successful OpenAI embedding call: what it cost.
--- Feeds the daily token cap, and shows how much of the prepaid balance is used.
+-- One row per successful embedding call to the AI provider: how many tokens it used.
+-- Feeds the daily token cap, and shows how much of the provider's quota or balance is used.
 CREATE TABLE embedding_usage (
     id          UUID            PRIMARY KEY DEFAULT uuidv7(),
     tokens      BIGINT          NOT NULL CHECK (tokens >= 0),
