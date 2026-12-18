@@ -260,6 +260,27 @@ class EmbeddingActivitiesImplTest {
         assertEquals(0, embeddingCount());
     }
 
+        @Test
+    void embed_clientErrorRetryingCantFix_failsWithoutRetries() throws SQLException {
+        List<String> ids = idsOf(approved(HOURS));
+        clientThrows = new EmbeddingClientException("OpenAI returned 401", false, "OpenAiAuthFailed");
+
+        ApplicationFailure failure = assertThrows(ApplicationFailure.class, () -> activities.embedEntries(ids));
+
+        assertTrue(failure.isNonRetryable(), "a wrong key fails once per poll, not 5 times");
+        assertEquals("OpenAiAuthFailed", failure.getType());
+        assertEquals(0, embeddingCount());
+    }
+
+    @Test
+    void embed_retryableClientError_isPassedOnForTemporalToRetry() throws SQLException {
+        List<String> ids = idsOf(approved(HOURS));
+        clientThrows = new EmbeddingClientException("OpenAI returned 429", true, "OpenAiRateLimited");
+
+        assertSame(clientThrows, assertThrows(EmbeddingClientException.class, () -> activities.embedEntries(ids)));
+        assertEquals(0, embeddingCount());
+    }
+
     @Test
     void embed_isAllOrNothing_whenAnInsertFails() throws SQLException {
         List<String> ids = idsOf(approved(HOURS), approved(SHIPPING, 1), approved(RETURNS, 2));

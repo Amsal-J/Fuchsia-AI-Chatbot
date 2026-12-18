@@ -106,8 +106,16 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
             texts.add(entry.pair().embeddingText());
         }
 
-        List<float[]> vectors = client.embed(texts);
-
+        List<float[]> vectors; 
+        try {
+            vectors = client.embed(texts);
+        } catch (EmbeddingClientException e) {
+            if (e.retryable()) {
+                throw e;
+            }
+            throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), e.type());
+        }
+        
         if (texts.size() != vectors.size()) {
             throw ApplicationFailure.newNonRetryableFailure("Vector to texts size mismatch. " 
             + "Sent " + texts.size() + " texts, got " + vectors.size() + " vectors", "BadEmbeddingResponse");
