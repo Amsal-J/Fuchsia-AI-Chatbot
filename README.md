@@ -40,6 +40,16 @@ To see how many tokens have been used:
 SELECT sum(tokens) AS tokens, count(*) AS calls FROM embedding_usage;
 ```
 
+## Choosing the AI provider and model
+
+Which provider and model are used is set in `src/main/resources/ai.properties` (no secrets in it):
+```properties
+embedding.provider=gemini
+embedding.model=gemini-embedding-2
+api-key.variable=AI_API_KEY
+```
+To switch provider or model, change those lines and rebuild: no code changes, as long as the provider has a client (`EmbeddingClients` lists them). The vector size isn't a setting: every provider is asked for 1536 numbers to match the `qa_embeddings` column. Changing the model means old and new vectors can't be compared, so empty `qa_embeddings` afterwards; workflow 3 re-embeds every approved pair still in `qa_entries`.
+
 ## Quick start **WITH** Docker Locally
 
 Requires only [Docker Desktop](https://www.docker.com/products/docker-desktop/).
@@ -198,7 +208,7 @@ This removes only the OS-specific files. The next build downloads the right vers
 
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
-The suite (303 tests) covers:
+The suite (318 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts

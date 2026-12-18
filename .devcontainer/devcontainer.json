@@ -19,7 +19,8 @@
         "vscode": {
             "extensions": [
                 "vscjava.vscode-java-pack",
-                "bufbuild.vscode-buf"
+                "bufbuild.vscode-buf",
+                "ms-ossdata.vscode-pgsql"
             ]
         }
     },
