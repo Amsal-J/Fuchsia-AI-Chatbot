@@ -52,7 +52,7 @@ public class OpenAiEmbeddingClient implements EmbeddingClient {
     }
 
     @Override
-    public List<float[]> embed(List<String> texts) {
+    public EmbeddingResult embed(List<String> texts) {
         // ---------- 1. build the request ----------
         String body;
         try {
@@ -87,13 +87,15 @@ public class OpenAiEmbeddingClient implements EmbeddingClient {
         // ---------- 4. parse ----------
         // OpenAI's answer: {"data": [{"index": 0, "embedding": [0.01, -0.2, ...]}, ...], ...}
         float[][] vectors = new float[texts.size()][];
+        long tokensUsed;
         try {
-            JsonNode data = JSON.readTree(response.body()).get("data");
+            JsonNode root = JSON.readTree(response.body());
+            JsonNode data = root.get("data");
             if (data == null || !data.isArray()) {
                 throw badResponse("no \"data\" list in response");
             }
 
-            for (JsonNode item:data) {
+            for (JsonNode item : data) {
                 int itemIndex = item.path("index").asInt(-1);
                 if (itemIndex < 0 || itemIndex >= vectors.length) {
                     throw badResponse("index " + itemIndex + " doesn't match any of the " + vectors.length + " texts sent");
@@ -106,6 +108,9 @@ public class OpenAiEmbeddingClient implements EmbeddingClient {
                 }
                 vectors[itemIndex] = itemVector;
             }
+
+            // OpenAI's answer also says what it cost: {"usage": {"total_tokens": 42}}. Missing → 0.
+            tokensUsed = root.path("usage").path("total_tokens").asLong(0);
         } catch (JsonProcessingException e) {
             throw new EmbeddingClientException("OpenAI's response wasn't valid JSON", false, "OpenAiBadResponse", e);
         }
@@ -115,7 +120,7 @@ public class OpenAiEmbeddingClient implements EmbeddingClient {
                 throw badResponse("no vector came back for text " + i);
             }
         }
-        return Arrays.asList(vectors);
+        return new EmbeddingResult(Arrays.asList(vectors), tokensUsed);
     }
 
     /** A 200 response that isn't the shape OpenAI documents: retrying would just pay for it again. */

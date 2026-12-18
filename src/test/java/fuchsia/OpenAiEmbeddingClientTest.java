@@ -122,11 +122,25 @@ class OpenAiEmbeddingClientTest {
     void returnsOneVectorPerText_placedByIndex_evenIfTheAnswerIsShuffled() {
         replyBody = okBody(1, 0);   // OpenAI answering out of order
 
-        List<float[]> vectors = client.embed(List.of("first", "second"));
+        List<float[]> vectors = client.embed(List.of("first", "second")).vectors();
 
         assertEquals(2, vectors.size());
         assertArrayEquals(new float[] { 0.5f, 0.25f, 0.125f }, vectors.get(0));
         assertArrayEquals(new float[] { 1.5f, 1.25f, 1.125f }, vectors.get(1));
+    }
+
+    @Test
+    void readsWhatTheCallCost_fromUsage() {
+        replyBody = okBody(0);   // includes "usage": {"total_tokens": 5}
+
+        assertEquals(5, client.embed(List.of("x")).tokensUsed());
+    }
+
+    @Test
+    void missingUsage_countsAsZero_ratherThanFailing() {
+        replyBody = "{\"data\":[{\"index\":0,\"embedding\":[0.5]}]}";
+
+        assertEquals(0, client.embed(List.of("x")).tokensUsed());
     }
 
     // ---------- error rules (failureFor directly) ----------

@@ -34,7 +34,7 @@ final class TestDatabase {
 
     /** Empties every table so every test starts clean. */
     static void clear() throws SQLException {
-        update("TRUNCATE qa_entries, documents, qa_embeddings");
+        update("TRUNCATE qa_entries, documents, qa_embeddings, embedding_usage");
     }
 
     /** Runs a statement that returns no rows (INSERT, UPDATE, DELETE...). Returns how many rows it changed. */

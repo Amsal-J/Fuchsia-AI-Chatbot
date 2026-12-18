@@ -37,6 +37,13 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
             + "VALUES (?, ?, ?, ?, ?) "
             + "ON CONFLICT (fingerprint) DO NOTHING";
 
+    /** Tokens spent in the last 24 hours (a rolling window, so no time-zone questions). */
+    private static final String USAGE_LAST_DAY_SQL = "SELECT COALESCE(sum(tokens), 0) FROM embedding_usage "
+            + "WHERE created_at > now() - interval '24 hours'";
+
+    private static final String RECORD_USAGE_SQL = "INSERT INTO embedding_usage (tokens, entries, model) "
+            + "VALUES (?, ?, ?)";
+
     /** One loaded entry. Keeps the STORED fingerprint next to its pair (see embedEntries). */
     private record Entry(String fingerprint, QaPair pair) {}
 
@@ -106,16 +113,28 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
             texts.add(entry.pair().embeddingText());
         }
 
-        List<float[]> vectors; 
+        // Daily cap: checked BEFORE the call, so going over it never costs anything
+        long spent = tokensUsedInLastDay();
+        if (spent >= Shared.EMBEDDING_TOKENS_PER_DAY) {
+            throw ApplicationFailure.newNonRetryableFailure("Daily token cap reached: " + spent + " of "
+                    + Shared.EMBEDDING_TOKENS_PER_DAY + " tokens used in the last 24 hours. "
+                    + "Embedding resumes on its own as older usage passes 24 hours.", "DailyTokenCapReached");
+        }
+
+        EmbeddingResult result;
         try {
-            vectors = client.embed(texts);
+            result = client.embed(texts);
         } catch (EmbeddingClientException e) {
             if (e.retryable()) {
-                throw e;
+                throw e;   // rate limit, OpenAI down, network: Temporal retries with backoff
             }
+            // wrong key, no credits, bad request, broken response: retrying can't fix it
             throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), e.type());
         }
-        
+        // Recorded straight away: the money is spent once OpenAI answers, even if a check or the store fails
+        recordUsage(result.tokensUsed(), entries.size());
+        List<float[]> vectors = result.vectors();
+
         if (texts.size() != vectors.size()) {
             throw ApplicationFailure.newNonRetryableFailure("Vector to texts size mismatch. " 
             + "Sent " + texts.size() + " texts, got " + vectors.size() + " vectors", "BadEmbeddingResponse");
@@ -150,6 +169,35 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
             }
         } catch (SQLException e) {
             throw Activity.wrap(e);
+        }
+    }
+
+    /** Sum of embedding_usage.tokens over the last 24 hours. */
+    private long tokensUsedInLastDay() {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(USAGE_LAST_DAY_SQL);
+                ResultSet results = statement.executeQuery()) {
+            results.next();   // sum(...) always returns exactly one row
+            return results.getLong(1);
+        } catch (SQLException e) {
+            throw Activity.wrap(e);
+        }
+    }
+
+    /**
+     * One row per successful OpenAI call. If this insert fails, it's logged and the batch carries on:
+     * throwing would make Temporal retry the activity and pay OpenAI a second time over bookkeeping.
+     */
+    private void recordUsage(long tokens, int entryCount) {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(RECORD_USAGE_SQL)) {
+            statement.setLong(1, tokens);
+            statement.setInt(2, entryCount);
+            statement.setString(3, client.model());
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            log.error("Could not record usage of {} tokens for {} entr(ies); the daily cap will undercount it",
+                    tokens, entryCount, e);
         }
     }
 }

@@ -28,6 +28,7 @@ class EmbeddingActivitiesImplTest {
     /** What the fake client answers. By default: a correct vector for every text. */
     private Function<List<String>, List<float[]>> clientAnswers;
     private RuntimeException clientThrows;
+    private long clientTokens = 25;
 
     private EmbeddingActivitiesImpl activities;
     private UUID documentId;
@@ -38,12 +39,12 @@ class EmbeddingActivitiesImplTest {
         clientAnswers = texts -> texts.stream().map(EmbeddingActivitiesImplTest::vectorFor).toList();
         EmbeddingClient fakeClient = new EmbeddingClient() {
             @Override
-            public List<float[]> embed(List<String> texts) {
+            public EmbeddingResult embed(List<String> texts) {
                 clientCalls.add(List.copyOf(texts));
                 if (clientThrows != null) {
                     throw clientThrows;
                 }
-                return clientAnswers.apply(texts);
+                return new EmbeddingResult(clientAnswers.apply(texts), clientTokens);
             }
 
             @Override
@@ -292,5 +293,78 @@ class EmbeddingActivitiesImplTest {
         assertThrows(RuntimeException.class, () -> activities.embedEntries(ids));
 
         assertEquals(0, embeddingCount(), "any rows inserted before the failure must be rolled back");
+    }
+
+    // -------------- usage log + daily cap --------------
+
+    private long usageRows() throws SQLException {
+        return (Long) TestDatabase.query("SELECT count(*) FROM embedding_usage").get(0).get(0);
+    }
+
+    private void insertUsage(long tokens, String age) throws SQLException {
+        TestDatabase.update("INSERT INTO embedding_usage (tokens, entries, model, created_at) "
+                + "VALUES (?, 10, 'm', now() - ?::interval)", tokens, age);
+    }
+
+    @Test
+    void embed_recordsWhatEachCallCost() throws SQLException {
+        List<String> ids = idsOf(approved(HOURS), approved(SHIPPING, 1));
+        clientTokens = 42;
+
+        activities.embedEntries(ids);
+
+        assertEquals(List.of(42L, 2, "fake-model"),
+                TestDatabase.query("SELECT tokens, entries, model FROM embedding_usage").get(0));
+    }
+
+    @Test
+    void embed_recordsUsage_evenWhenStoringFails() throws SQLException {
+        // OpenAI already answered (and charged), so the cost counts even though nothing was stored
+        List<String> ids = idsOf(approved(HOURS), approved(SHIPPING, 1));
+        clientAnswers = texts -> texts.stream()
+                .map(t -> t.contains("ship") ? filled(Shared.EMBEDDING_DIMENSIONS, Float.NaN) : vectorFor(t))
+                .toList();
+
+        assertThrows(RuntimeException.class, () -> activities.embedEntries(ids));
+
+        assertEquals(0, embeddingCount());
+        assertEquals(1, usageRows());
+    }
+
+    @Test
+    void embed_recordsNoUsage_whenTheCallFails() throws SQLException {
+        List<String> ids = idsOf(approved(HOURS));
+        clientThrows = new RuntimeException("OpenAI down");
+
+        assertThrows(RuntimeException.class, () -> activities.embedEntries(ids));
+
+        assertEquals(0, usageRows(), "a failed call costs nothing, so nothing is recorded");
+    }
+
+    @Test
+    void embed_stopsAtTheDailyCap_withoutCallingOpenAi() throws SQLException {
+        List<String> ids = idsOf(approved(HOURS));
+        insertUsage(Shared.EMBEDDING_TOKENS_PER_DAY, "1 hour");
+
+        ApplicationFailure failure = assertThrows(ApplicationFailure.class, () -> activities.embedEntries(ids));
+
+        assertTrue(failure.isNonRetryable());
+        assertEquals("DailyTokenCapReached", failure.getType());
+        assertTrue(clientCalls.isEmpty(), "over the cap, nothing is spent");
+        assertEquals(0, embeddingCount());
+    }
+
+    @Test
+    void embed_justUnderTheCap_stillRuns() throws SQLException {
+        insertUsage(Shared.EMBEDDING_TOKENS_PER_DAY - 1, "1 hour");
+
+        assertEquals(1, activities.embedEntries(idsOf(approved(HOURS))));
+    }
+
+    @Test
+    void embed_usageOlderThan24Hours_noLongerCounts() throws SQLException {
+        insertUsage(Shared.EMBEDDING_TOKENS_PER_DAY, "25 hours");
+
+        assertEquals(1, activities.embedEntries(idsOf(approved(HOURS))));
     }
 }
