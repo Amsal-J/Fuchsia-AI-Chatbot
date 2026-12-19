@@ -208,7 +208,7 @@ This removes only the OS-specific files. The next build downloads the right vers
 
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
-The suite (336 tests) covers:
+The suite (349 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts

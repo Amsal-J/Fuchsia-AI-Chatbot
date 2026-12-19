@@ -16,8 +16,9 @@ public record AnswerRequest(String question) {
         String question;
         if (typed == null) {
             question = "";
+        } else {
+            question = typed.strip();
         }
-        question = typed.strip();
         if (question.length() > Shared.MAX_QUESTION_CHARS) {
             throw new IllegalArgumentException("Question length is exceeding the maximum question character limit of " + Shared.MAX_QUESTION_CHARS + ".");
         }
