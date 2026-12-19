@@ -13,6 +13,11 @@ public interface EmbeddingClient {
      * @return one vector per text, in the SAME order as the input, plus the tokens the request cost
      */
     EmbeddingResult embed(List<String> texts);
+
+    /** Embeds one customer question for searching. Providers that format questions differently override this. */
+    default EmbeddingResult embedQuestion(String question) {
+        return embed(List.of(question));
+    }
     
     String model();
 }
