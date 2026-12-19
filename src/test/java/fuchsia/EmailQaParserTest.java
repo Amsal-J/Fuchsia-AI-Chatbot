@@ -451,7 +451,7 @@ class EmailQaParserTest {
 
         assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
                 + "Which size should I order in the Mira ankle boot?", cleaned.get(0), "name-only signature line dropped");
-        assertEquals("Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+        assertEquals("Sorry, one more thing – I live in Calgary ([address], [postal code]). "
                 + "Do you ship to Canada, and how much does it cost?", cleaned.get(1), "sign-off cut the name and phone");
         assertTrue(cleaned.get(2).startsWith("For wide feet we recommend"), cleaned.get(2));
         assertFalse(cleaned.get(2).contains("Okafor"));
@@ -605,7 +605,7 @@ class EmailQaParserTest {
         assertEquals(1, pairs.size());
         assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
                 + "Which size should I order in the Mira ankle boot?\n\n"
-                + "Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+                + "Sorry, one more thing – I live in Calgary ([address], [postal code]). "
                 + "Do you ship to Canada, and how much does it cost?", pairs.get(0).question());
         assertTrue(pairs.get(0).answer().startsWith("For wide feet we recommend going up half a size"));
         assertTrue(pairs.get(0).answer().endsWith("orders over $150 ship free."));

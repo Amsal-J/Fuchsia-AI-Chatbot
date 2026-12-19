@@ -107,18 +107,30 @@ public class EmailQaParser implements QaParser {
 
     /** Fallback for HTML-only emails: line breaks kept, tags removed, common entities decoded. */
     static String htmlToText(String html) {
-        return html
+        String text = html
                 .replaceAll("(?is)<(head|style|script)[^>]*>.*?</\\1>", "") // drop blocks whose text isn't message content
                 .replaceAll("(?i)<br\\s*/?>", "\n") // line breaks
                 .replaceAll("(?i)</(p|div|tr|li|h[1-6])>", "\n") // end of a block = new line
                 .replaceAll("(?i)<hr[^>]*>", "\n") // Outlook's divider between messages
-                .replaceAll("<[^>]+>", "") // every other tag
-                .replace("&nbsp;", " ")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&amp;", "&"); // last, so "&amp;lt;" stays "&lt;"
+                .replaceAll("<[^>]+>", ""); // every other tag
+        return decodeEntities(text);
+    }
+
+    /** "&ndash;" -> "–", "&#39;" -> "'". One pass, so "&amp;lt;" stays "&lt;". Unknown ones are left alone. */
+    static String decodeEntities(String text) {
+        return EmailRules.HTML_ENTITY.matcher(text).replaceAll(match -> {
+            String entity = match.group(1).toLowerCase(Locale.ROOT);
+            String decoded;
+            if (entity.startsWith("#")) {
+                int code = entity.startsWith("#x")
+                        ? Integer.parseInt(entity.substring(2), 16)
+                        : Integer.parseInt(entity.substring(1));
+                decoded = Character.toString(code);
+            } else {
+                decoded = EmailRules.NAMED_ENTITIES.getOrDefault(entity, match.group());
+            }
+            return Matcher.quoteReplacement(decoded);
+        });
     }
 
         // ---------- step 2: split the thread into messages ----------
@@ -306,6 +318,12 @@ public class EmailQaParser implements QaParser {
                     found.add(greeting.group(1));
                 }
             }
+
+            Matcher introduced = EmailRules.INTRODUCED_NAME.matcher(message.body());
+            while (introduced.find()) {
+                found.add(introduced.group(1));
+            }
+
             // The first line after a sign-off is usually the writer's name ("Best Regards," / "Arshia")
             List<String> lines = message.body().lines().map(String::strip).toList();
             for (int i = 0; i < lines.size(); i++) {
@@ -349,6 +367,9 @@ public class EmailQaParser implements QaParser {
             String s = line.strip();
 
             if (EmailRules.SIGN_OFF_LINE.matcher(s).matches()) {
+                if (kept.stream().allMatch(String::isBlank)) {
+                    continue; // "Thank you!" as an opening line: the real message is still below it
+                }
                 break;
             }
             if (EmailRules.SENT_FROM_LINE.matcher(s).matches() || EmailRules.ATTACHMENT_LINE.matcher(s).matches()) {
@@ -379,8 +400,11 @@ public class EmailQaParser implements QaParser {
 
     /** Swaps personal info for placeholders. Order matters: emails first, names last. */
     static String redact(String text, Set<String> names) {
+        text = EmailRules.LINK.matcher(text).replaceAll("");
         text = EmailRules.ADDRESS.matcher(text).replaceAll("[email]");
         text = EmailRules.STREET_ADDRESS.matcher(text).replaceAll("[address]");
+        text = EmailRules.CITY_LINE.matcher(text).replaceAll("[address]");
+        text = EmailRules.CARD_ENDING.matcher(text).replaceAll("[card]");
         text = EmailRules.POSTAL_CODE.matcher(text).replaceAll("[postal code]");
         text = EmailRules.ORDER_NUMBER.matcher(text).replaceAll("[order number]");
         text = EmailRules.PHONE.matcher(text).replaceAll("[phone]");
