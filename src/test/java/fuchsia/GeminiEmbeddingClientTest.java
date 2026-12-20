@@ -124,6 +124,19 @@ class GeminiEmbeddingClientTest {
         assertEquals("title: none | text: Question: c\nAnswer: d", requests.get(1).path("content").path("parts").get(0).get("text").asText());
     }
 
+    @Test
+    void embedQuestion_sendsOneText_labelledAsAQuestion() throws Exception {
+        replyBody = okBody(1);
+
+        EmbeddingResult result = client.embedQuestion("do you ship to Canada?");
+
+        JsonNode requests = new ObjectMapper().readTree(lastBody).get("requests");
+        assertEquals(1, requests.size());
+        assertEquals("task: question answering | query: do you ship to Canada?",
+                requests.get(0).path("content").path("parts").get(0).get("text").asText());
+        assertEquals(1, result.vectors().size());
+    }
+
     // ---------- a good answer ----------
 
     @Test
