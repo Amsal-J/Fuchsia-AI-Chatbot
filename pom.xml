@@ -122,6 +122,13 @@
       <scope>test</scope>
     </dependency>
 
+    <!-- Jakarta Mail for Parser -->
+    <dependency>
+      <groupId>org.eclipse.angus</groupId>
+      <artifactId>angus-mail</artifactId>
+      <version>2.0.5</version>
+    </dependency>
+
   </dependencies>
 
   <build>
