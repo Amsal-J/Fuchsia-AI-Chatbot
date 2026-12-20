@@ -18,7 +18,7 @@ public class EmbeddingWorker {
         Worker worker = factory.newWorker(Shared.EMBEDDING_TASK_QUEUE);
 
         worker.registerWorkflowImplementationTypes(EmbeddingWorkflowImpl.class);
-        worker.registerActivitiesImplementations(new EmbeddingActivitiesImpl(dataSource, new OpenAiEmbeddingClient()));
+        worker.registerActivitiesImplementations(new EmbeddingActivitiesImpl(dataSource, OpenAiEmbeddingClient.fromEnvironment()));
 
         factory.start();
         System.out.println("Embedding worker started. Polling task queue: " + Shared.EMBEDDING_TASK_QUEUE);

@@ -32,6 +32,8 @@ public final class Shared {
     public static final int EMBEDDING_BATCH_SIZE = 10;
     public static final String EMBEDDING_MODEL = "text-embedding-3-small";
     public static final int EMBEDDING_DIMENSIONS = 1536;
+    // Most tokens workflow 3 may spend in any 24 hours. 2M tokens ≈ $0.04 at text-embedding-3-small's price.
+    public static final long EMBEDDING_TOKENS_PER_DAY = 2_000_000;
 
     public static WorkflowServiceStubs connect() {
         return WorkflowServiceStubs.newServiceStubs(

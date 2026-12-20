@@ -80,7 +80,7 @@ class DatabaseTest {
     void everyColumnIsRequired() throws SQLException {
         List<List<Object>> optional = TestDatabase
                 .query("SELECT table_name, column_name FROM information_schema.columns "
-                        + "WHERE table_name IN ('documents', 'qa_entries', 'qa_embeddings') AND is_nullable = 'YES'");
+                        + "WHERE table_name IN ('documents', 'qa_entries', 'qa_embeddings', 'embedding_usage') AND is_nullable = 'YES'");
         assertTrue(optional.isEmpty(), "these columns allow empty values: " + optional);
     }
 
@@ -88,7 +88,7 @@ class DatabaseTest {
     void migration_isSafeToRunAgain() throws SQLException {
         assertDoesNotThrow(() -> Database.migrate(TestDatabase.dataSource()));
 
-        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true), List.of("4", true)), TestDatabase.query(
+        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true), List.of("4", true), List.of("5", true)), TestDatabase.query(
                 "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"));
     }
 
@@ -281,5 +281,22 @@ class DatabaseTest {
 
         assertEquals(0L, TestDatabase.query("SELECT count(*) FROM qa_entries").get(0).get(0));
         assertEquals(1L, TestDatabase.query("SELECT count(*) FROM qa_embeddings").get(0).get(0));
+    }
+
+    // ---------- embedding_usage ----------
+
+    @Test
+    void migration_createsTheUsageTable() throws SQLException {
+        assertEquals(List.of("id", "tokens", "entries", "model", "created_at"), columnsOf("embedding_usage"));
+    }
+
+    @Test
+    void negativeTokens_areRejected() {
+        assertRejected(CHECK, "INSERT INTO embedding_usage (tokens, entries, model) VALUES (-1, 1, 'm')");
+    }
+
+    @Test
+    void usageForZeroEntries_isRejected() {
+        assertRejected(CHECK, "INSERT INTO embedding_usage (tokens, entries, model) VALUES (10, 0, 'm')");
     }
 }

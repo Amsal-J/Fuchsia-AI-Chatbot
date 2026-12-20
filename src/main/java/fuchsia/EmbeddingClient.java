@@ -10,10 +10,9 @@ public interface EmbeddingClient {
 
     /**
      * @param texts one or more texts, embedded in a single request
-     * @return one vector per text, in the SAME order as the input
+     * @return one vector per text, in the SAME order as the input, plus the tokens the request cost
      */
-
-    List<float[]> embed(List<String> texts);
+    EmbeddingResult embed(List<String> texts);
     
     String model();
 }
