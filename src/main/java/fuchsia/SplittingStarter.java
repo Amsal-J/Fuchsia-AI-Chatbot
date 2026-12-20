@@ -23,7 +23,7 @@ public class SplittingStarter {
                     workflow::split,
                     Shared.POLLING_INTERVAL, Shared.SPLITTING_BATCH_SIZE, Shared.LOOPS_BEFORE_RESET);
 
-            System.out.printf("Started splitting workflow. WorkflowId=%s RunId%s%n",
+            System.out.printf("Started splitting workflow. WorkflowId=%s RunId=%s%n",
                     execution.getWorkflowId(), execution.getRunId());
         } catch (WorkflowExecutionAlreadyStarted e) {
             System.out.println("Splitting workflow is already running (WorkflowId=" + Shared.SPLITTING_WORKFLOW_ID

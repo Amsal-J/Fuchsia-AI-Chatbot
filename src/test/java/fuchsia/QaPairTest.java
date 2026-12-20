@@ -81,4 +81,19 @@ class QaPairTest {
     void swappingQuestionAndAnswer_changesTheFingerprint() {
         assertNotEquals(fp("Do you ship?", "Yes"), fp("Yes", "Do you ship?"));
     }
+
+        // ---------- embedding text ----------
+
+    @Test
+    void embeddingText_labelsTheQuestionAndAnswerOnSeparateLines() {
+        assertEquals("Question: What are your hours?\nAnswer: 9 to 5",
+                new QaPair("What are your hours?", "9 to 5").embeddingText());
+    }
+
+    @Test
+    void embeddingText_keepsTheOriginalText() {
+        // Unlike the fingerprint: no lowercasing, no squashing of spaces
+        assertEquals("Question:   WHAT are your hours? \nAnswer: 9 TO 5",
+                new QaPair("  WHAT are your hours? ", "9 TO 5").embeddingText());
+    }
 }

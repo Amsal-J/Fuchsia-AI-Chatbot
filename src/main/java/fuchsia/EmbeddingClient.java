@@ -1,0 +1,19 @@
+package fuchsia;
+
+import java.util.List;
+
+/**
+ * Turns texts into vectors. Plain Java: no database, no Temporal.
+ * Tests use a fake; OpenAiEmbeddingClient is the real one (Stage 3).
+ */
+public interface EmbeddingClient {
+
+    /**
+     * @param texts one or more texts, embedded in a single request
+     * @return one vector per text, in the SAME order as the input
+     */
+
+    List<float[]> embed(List<String> texts);
+    
+    String model();
+}

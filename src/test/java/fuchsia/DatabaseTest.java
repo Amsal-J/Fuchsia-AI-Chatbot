@@ -3,6 +3,7 @@ package fuchsia;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,6 +54,18 @@ class DatabaseTest {
         assertEquals(errorCode, e.getSQLState(), e.getMessage());
     }
 
+    /** A pgvector value like "[0.5,0.5,...]" with this many numbers. */
+    private static String vectorOf(int dimensions) {
+        return "[" + String.join(",", Collections.nCopies(dimensions, "0.5")) + "]";
+    }
+
+    /** Adds an embedding row. The vector goes in as text and Postgres converts it with ::vector. */
+    private void insertEmbedding(String fingerprint, String vector) throws SQLException {
+        TestDatabase.update("INSERT INTO qa_embeddings (fingerprint, question, answer, embedding, model) "
+                + "VALUES (?, 'What are your hours?', '9 to 5', ?::vector, ?)",
+                fingerprint, vector, Shared.EMBEDDING_MODEL);
+    }
+
     // ---------- the tables themselves ----------
 
     @Test
@@ -67,7 +80,7 @@ class DatabaseTest {
     void everyColumnIsRequired() throws SQLException {
         List<List<Object>> optional = TestDatabase
                 .query("SELECT table_name, column_name FROM information_schema.columns "
-                        + "WHERE table_name IN ('documents', 'qa_entries') AND is_nullable = 'YES'");
+                        + "WHERE table_name IN ('documents', 'qa_entries', 'qa_embeddings') AND is_nullable = 'YES'");
         assertTrue(optional.isEmpty(), "these columns allow empty values: " + optional);
     }
 
@@ -75,13 +88,13 @@ class DatabaseTest {
     void migration_isSafeToRunAgain() throws SQLException {
         assertDoesNotThrow(() -> Database.migrate(TestDatabase.dataSource()));
 
-        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true)), TestDatabase.query(
+        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true), List.of("4", true)), TestDatabase.query(
                 "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"));
     }
 
     @Test
-    void pgvectorExtension_isAvailableForTheThirdTable() throws SQLException {
-        assertFalse(TestDatabase.query("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'").isEmpty());
+    void pgvectorExtension_isEnabledByTheMigration() throws SQLException {
+        assertFalse(TestDatabase.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'").isEmpty());
     }
 
     // ---------- documents ----------
@@ -195,5 +208,78 @@ class DatabaseTest {
 
         UUID reupload = insertDocument("a_reupload.txt");
         assertDoesNotThrow(() -> insertEntry(reupload));
+    }
+
+    // ---------- qa_embeddings ----------
+
+    @Test
+    void migration_createsTheEmbeddingsTable() throws SQLException {
+        assertEquals(List.of("id", "fingerprint", "question", "answer", "embedding", "model", "created_at"),
+                columnsOf("qa_embeddings"));
+    }
+
+    @Test
+    void embeddingColumn_matchesTheDimensionsInShared() throws SQLException {
+        // If someone changes EMBEDDING_DIMENSIONS without a new migration (or the reverse), this fails
+        assertEquals("vector(" + Shared.EMBEDDING_DIMENSIONS + ")", TestDatabase.query(
+                "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+                        + "WHERE attrelid = 'qa_embeddings'::regclass AND attname = 'embedding'").get(0).get(0));
+    }
+
+    @Test
+    void embedding_isStoredWithItsDefaults() throws SQLException {
+        insertEmbedding("f1", vectorOf(Shared.EMBEDDING_DIMENSIONS));
+
+        assertEquals(List.of(Shared.EMBEDDING_DIMENSIONS, Shared.EMBEDDING_MODEL, true), TestDatabase.query(
+                "SELECT vector_dims(embedding), model, created_at IS NOT NULL FROM qa_embeddings").get(0));
+    }
+
+    @Test
+    void wrongSizeVector_isRejected() {
+        // A vector from a different model (or a bug) must never sit next to the 1536 ones
+        for (int size : new int[] { 3, Shared.EMBEDDING_DIMENSIONS + 1 }) {
+            SQLException e = assertThrows(SQLException.class, () -> insertEmbedding("f-" + size, vectorOf(size)));
+            assertTrue(e.getMessage().contains("dimensions"), e.getMessage());
+        }
+    }
+
+    @Test
+    void duplicateEmbeddingFingerprint_isRejected() throws SQLException {
+        insertEmbedding("same", vectorOf(Shared.EMBEDDING_DIMENSIONS));
+        SQLException e = assertThrows(SQLException.class,
+                () -> insertEmbedding("same", vectorOf(Shared.EMBEDDING_DIMENSIONS)));
+        assertEquals(UNIQUE, e.getSQLState(), e.getMessage());
+    }
+
+    @Test
+    void blankEmbeddingQuestionOrAnswer_isRejected() {
+        String sql = "INSERT INTO qa_embeddings (fingerprint, question, answer, embedding, model) "
+                + "VALUES ('f', ?, ?, ?::vector, 'm')";
+        String vector = vectorOf(Shared.EMBEDDING_DIMENSIONS);
+
+        assertRejected(CHECK, sql, "   ", "9 to 5", vector);
+        assertRejected(CHECK, sql, "What are your hours?", "\n\t ", vector);
+    }
+
+    @Test
+    void missingEmbeddingOrModel_isRejected() {
+        assertRejected(NOT_NULL, "INSERT INTO qa_embeddings (fingerprint, question, answer, model) "
+                + "VALUES ('f', 'q', 'a', 'm')");
+        assertRejected(NOT_NULL, "INSERT INTO qa_embeddings (fingerprint, question, answer, embedding) "
+                + "VALUES ('f', 'q', 'a', ?::vector)", vectorOf(Shared.EMBEDDING_DIMENSIONS));
+    }
+
+    @Test
+    void deletingADocument_keepsWhatWasAlreadyEmbedded() throws SQLException {
+        // The standalone design: rejecting an email never removes what the chatbot has learned
+        UUID documentId = insertDocument("a.txt");
+        insertEntry(documentId);
+        insertEmbedding(new QaPair("What are your hours?", "9 to 5").fingerprint(),
+                vectorOf(Shared.EMBEDDING_DIMENSIONS));
+
+        TestDatabase.update("DELETE FROM documents WHERE id = ?", documentId);
+
+        assertEquals(0L, TestDatabase.query("SELECT count(*) FROM qa_entries").get(0).get(0));
+        assertEquals(1L, TestDatabase.query("SELECT count(*) FROM qa_embeddings").get(0).get(0));
     }
 }

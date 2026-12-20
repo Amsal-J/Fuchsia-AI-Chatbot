@@ -26,6 +26,13 @@ public final class Shared {
     public static final String SPLITTING_WORKFLOW_ID = "fuchsia-splitter";
     public static final int SPLITTING_BATCH_SIZE = 10;
 
+    // --------------- workflow 3: embedding the Q/A pairs ---------------
+    public static final String EMBEDDING_TASK_QUEUE = "FUCHSIA_EMBEDDING_TASK_QUEUE";
+    public static final String EMBEDDING_WORKFLOW_ID = "fuchsia-embedder";
+    public static final int EMBEDDING_BATCH_SIZE = 10;
+    public static final String EMBEDDING_MODEL = "text-embedding-3-small";
+    public static final int EMBEDDING_DIMENSIONS = 1536;
+
     public static WorkflowServiceStubs connect() {
         return WorkflowServiceStubs.newServiceStubs(
                 WorkflowServiceStubsOptions.newBuilder()

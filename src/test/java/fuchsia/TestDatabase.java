@@ -32,9 +32,9 @@ final class TestDatabase {
         return dataSource;
     }
 
-    /** Empties both tables so every test starts clean. */
+    /** Empties every table so every test starts clean. */
     static void clear() throws SQLException {
-        update("TRUNCATE qa_entries, documents");
+        update("TRUNCATE qa_entries, documents, qa_embeddings");
     }
 
     /** Runs a statement that returns no rows (INSERT, UPDATE, DELETE...). Returns how many rows it changed. */
