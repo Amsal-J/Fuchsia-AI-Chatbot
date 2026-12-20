@@ -20,6 +20,9 @@ public class GeminiEmbeddingClient implements EmbeddingClient {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private static final String QUESTION_PREFIX = "task: question answering | query: ";
+    private static final String DOCUMENT_PREFIX = "title: none | text: ";
+
     private final String apiKey;
     private final String model;
     private final int dimensions;
@@ -38,8 +41,23 @@ public class GeminiEmbeddingClient implements EmbeddingClient {
         this.url = url;
     }
 
+    /** Stored pairs. */
     @Override
     public EmbeddingResult embed(List<String> texts) {
+        List<String> labelled = new ArrayList<>();
+        for (String text:texts) {
+            labelled.add(text = DOCUMENT_PREFIX + text);
+        }
+        return send(labelled);
+    }
+
+    /** A customer's question. */
+    @Override
+    public EmbeddingResult embedQuestion(String question) {
+        return send(List.of(QUESTION_PREFIX + question));
+    }
+
+    public EmbeddingResult send(List<String> texts) {
         HttpResponse<String> response = ProviderHttp.postJson(
                 http, url, Map.of("x-goog-api-key", apiKey), requestBody(texts), PROVIDER);
         if (response.statusCode() != 200) {

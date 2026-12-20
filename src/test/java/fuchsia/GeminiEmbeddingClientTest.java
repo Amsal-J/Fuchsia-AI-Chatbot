@@ -120,8 +120,8 @@ class GeminiEmbeddingClientTest {
         assertEquals(2, requests.size(), "the whole batch in ONE request");
         assertEquals("models/" + MODEL, requests.get(0).get("model").asText());
         assertEquals(1536, requests.get(0).get("outputDimensionality").asInt());
-        assertEquals("Question: a\nAnswer: b", requests.get(0).path("content").path("parts").get(0).get("text").asText());
-        assertEquals("Question: c\nAnswer: d", requests.get(1).path("content").path("parts").get(0).get("text").asText());
+        assertEquals("title: none | text: Question: a\nAnswer: b", requests.get(0).path("content").path("parts").get(0).get("text").asText());
+        assertEquals("title: none | text: Question: c\nAnswer: d", requests.get(1).path("content").path("parts").get(0).get("text").asText());
     }
 
     // ---------- a good answer ----------
