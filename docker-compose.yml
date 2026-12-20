@@ -50,6 +50,31 @@ services:
       temporal:
         condition: service_healthy
 
+  splitting-worker:
+    build: .
+    image: fuchsia-ai-chatbot:latest
+    command: ["fuchsia.SplittingWorker"]
+    env_file: .env
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DB_HOST: postgres
+    depends_on:
+      temporal:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  splitting-starter:
+    build: .
+    image: fuchsia-ai-chatbot:latest
+    command: ["fuchsia.SplittingStarter"]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      temporal:
+        condition: service_healthy
+
   grpc-server:
     build: .
     image: fuchsia-ai-chatbot:latest
