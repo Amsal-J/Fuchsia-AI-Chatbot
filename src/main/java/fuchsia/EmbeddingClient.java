@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * Turns texts into vectors. Plain Java: no database, no Temporal.
- * Tests use a fake; OpenAiEmbeddingClient is the real one (Stage 3).
+ * Tests use a fake; the real one comes from EmbeddingClients.fromConfig(), whatever provider is configured.
  */
 public interface EmbeddingClient {
 

@@ -15,7 +15,7 @@ import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Workflow 3's activities against a real PostgreSQL, with a fake client standing in for OpenAI (Stage 3). */
+/** Workflow 3's activities against a real PostgreSQL, with a fake client standing in for the AI provider. */
 class EmbeddingActivitiesImplTest {
 
     private static final QaPair HOURS = new QaPair("What are your hours?", "9 to 5");
@@ -264,21 +264,21 @@ class EmbeddingActivitiesImplTest {
         @Test
     void embed_clientErrorRetryingCantFix_failsWithoutRetries() throws SQLException {
         List<String> ids = idsOf(approved(HOURS));
-        clientThrows = new EmbeddingClientException("OpenAI returned 401", false, "OpenAiAuthFailed");
+        clientThrows = new AiProviderException("provider returned 401", false, "ProviderAuthFailed");
 
         ApplicationFailure failure = assertThrows(ApplicationFailure.class, () -> activities.embedEntries(ids));
 
         assertTrue(failure.isNonRetryable(), "a wrong key fails once per poll, not 5 times");
-        assertEquals("OpenAiAuthFailed", failure.getType());
+        assertEquals("ProviderAuthFailed", failure.getType());
         assertEquals(0, embeddingCount());
     }
 
     @Test
     void embed_retryableClientError_isPassedOnForTemporalToRetry() throws SQLException {
         List<String> ids = idsOf(approved(HOURS));
-        clientThrows = new EmbeddingClientException("OpenAI returned 429", true, "OpenAiRateLimited");
+        clientThrows = new AiProviderException("provider returned 429", true, "ProviderRateLimited");
 
-        assertSame(clientThrows, assertThrows(EmbeddingClientException.class, () -> activities.embedEntries(ids)));
+        assertSame(clientThrows, assertThrows(AiProviderException.class, () -> activities.embedEntries(ids)));
         assertEquals(0, embeddingCount());
     }
 
@@ -319,7 +319,7 @@ class EmbeddingActivitiesImplTest {
 
     @Test
     void embed_recordsUsage_evenWhenStoringFails() throws SQLException {
-        // OpenAI already answered (and charged), so the cost counts even though nothing was stored
+        // The provider already answered (and counted the tokens), so the usage counts even though nothing was stored
         List<String> ids = idsOf(approved(HOURS), approved(SHIPPING, 1));
         clientAnswers = texts -> texts.stream()
                 .map(t -> t.contains("ship") ? filled(Shared.EMBEDDING_DIMENSIONS, Float.NaN) : vectorFor(t))
@@ -334,7 +334,7 @@ class EmbeddingActivitiesImplTest {
     @Test
     void embed_recordsNoUsage_whenTheCallFails() throws SQLException {
         List<String> ids = idsOf(approved(HOURS));
-        clientThrows = new RuntimeException("OpenAI down");
+        clientThrows = new RuntimeException("provider down");
 
         assertThrows(RuntimeException.class, () -> activities.embedEntries(ids));
 
@@ -342,7 +342,7 @@ class EmbeddingActivitiesImplTest {
     }
 
     @Test
-    void embed_stopsAtTheDailyCap_withoutCallingOpenAi() throws SQLException {
+    void embed_stopsAtTheDailyCap_withoutCallingTheProvider() throws SQLException {
         List<String> ids = idsOf(approved(HOURS));
         insertUsage(Shared.EMBEDDING_TOKENS_PER_DAY, "1 hour");
 

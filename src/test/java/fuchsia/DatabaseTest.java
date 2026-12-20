@@ -63,7 +63,7 @@ class DatabaseTest {
     private void insertEmbedding(String fingerprint, String vector) throws SQLException {
         TestDatabase.update("INSERT INTO qa_embeddings (fingerprint, question, answer, embedding, model) "
                 + "VALUES (?, 'What are your hours?', '9 to 5', ?::vector, ?)",
-                fingerprint, vector, Shared.EMBEDDING_MODEL);
+                fingerprint, vector, "test-model");
     }
 
     // ---------- the tables themselves ----------
@@ -230,7 +230,7 @@ class DatabaseTest {
     void embedding_isStoredWithItsDefaults() throws SQLException {
         insertEmbedding("f1", vectorOf(Shared.EMBEDDING_DIMENSIONS));
 
-        assertEquals(List.of(Shared.EMBEDDING_DIMENSIONS, Shared.EMBEDDING_MODEL, true), TestDatabase.query(
+        assertEquals(List.of(Shared.EMBEDDING_DIMENSIONS, "test-model", true), TestDatabase.query(
                 "SELECT vector_dims(embedding), model, created_at IS NOT NULL FROM qa_embeddings").get(0));
     }
 
