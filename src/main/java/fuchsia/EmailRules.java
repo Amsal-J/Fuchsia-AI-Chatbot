@@ -1,5 +1,6 @@
 package fuchsia;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -13,6 +14,20 @@ final class EmailRules {
     static final String TEAM_DOMAIN = "fuchsiashoes.com";
 
     private static final int CI = Pattern.CASE_INSENSITIVE;
+
+    // ---------- step 1: reading HTML-only emails ----------
+
+    /** An HTML entity: "&ndash;" or "&#8211;" or "&#x2013;" (group 1 = the part between & and ;) */
+    static final Pattern HTML_ENTITY = Pattern.compile("&(#\\d{1,6}|#x[0-9a-f]{1,5}|[a-z]+);", CI);
+
+    /** Named entities and the character each one stands for. Numeric ones are worked out in decodeEntities. */
+    static final Map<String, String> NAMED_ENTITIES = Map.ofEntries(
+            Map.entry("nbsp", " "), Map.entry("amp", "&"), Map.entry("lt", "<"), Map.entry("gt", ">"),
+            Map.entry("quot", "\""), Map.entry("apos", "'"),
+            Map.entry("ndash", "\u2013"), Map.entry("mdash", "\u2014"),
+            Map.entry("lsquo", "\u2018"), Map.entry("rsquo", "\u2019"),
+            Map.entry("ldquo", "\u201C"), Map.entry("rdquo", "\u201D"),
+            Map.entry("hellip", "\u2026"), Map.entry("bull", "\u2022"));
 
     // ---------- step 2: splitting the thread ----------
 
@@ -47,9 +62,18 @@ final class EmailRules {
 
     // ---------- step 3: cleaning ----------
 
-    /** A short greeting line: "Hi Marcus,", "Dear Sofia,", "Hello,", "Good morning!" */
+    /** One capitalized name word: "Marcus", "O'Neil", "Abernathy-Pryce" */
+    private static final String NAME_WORD = "[A-Z][\\p{L}'\u2019-]+";
+
+    /**
+     * A line that is ONLY a greeting: "Hi Marcus,", "hi mira,", "Hello there!", "Good morning".
+     * After the greeting word: up to 3 words if the line ends in , ! or :, otherwise only names or words
+     * like "there". So "Hello I just received my order" is kept.
+     */
     static final Pattern GREETING_LINE = Pattern.compile(
-            "^(hi|hello|hey|dear|good (morning|afternoon|evening)|greetings)\\b[^.!?\\n]{0,40}[,!:]?$", CI);
+            "^(?i:hi|hello|hey|dear|good (?:morning|afternoon|evening)|greetings)"
+            + "(?:(?:,?\\s+[\\p{L}'\u2019.-]+){0,3}\\s*[,!:]+"
+            + "|(?:,?\\s+(?:(?i:there|all|again|team|everyone)|" + NAME_WORD + ")){0,3}\\s*\\.?)$");
 
     /** The name in a greeting (group 1). Only the greeting word ignores case; the name must be Capitalized. */
     static final Pattern GREETING_NAME = Pattern.compile("^(?i:hi|hello|hey|dear)\\s+([A-Z][a-z]+)");
@@ -57,10 +81,16 @@ final class EmailRules {
     /** A line that is ONLY a sign-off: everything from here down is signature */
     static final Pattern SIGN_OFF_LINE = Pattern.compile(
             "^(thanks|thank you|many thanks|thanks again|thanks so much|cheers|best|best regards|kind regards"
-            + "|warm regards|warmest regards|regards|sincerely|all the best|take care)[,.!]*$", CI);
+            + "|warm regards|warmest regards|regards|sincerely|all the best|take care"
+            + "|(many )?thanks in advance|thank you in advance|thank you so much|(very )?respectfully"
+            + "|(have|wishing you) a (lovely|great|good|nice|wonderful) (day|evening|weekend))[,.!]*$", CI);
 
-    /** Phone signatures: "Sent from my iPhone" */
-    static final Pattern SENT_FROM_LINE = Pattern.compile("^sent from my .*$", CI);
+    /** Phone signatures: "Sent from my iPhone", "Sent from AOL on Android", "Get Outlook for iOS" */
+    static final Pattern SENT_FROM_LINE = Pattern.compile(
+            "^(sent from (my|aol|yahoo|outlook|gmail|samsung|mail)|get outlook for)\\b.*$", CI);
+
+    /** A web link, with or without <angle brackets>: they carry tracking numbers and tokens */
+    static final Pattern LINK = Pattern.compile("<?https?://[^\\s<>]*[^\\s<>.,!?)]>?", CI);
 
     /** Attachment placeholders left in the text: "<Jennifer Mojado.png>" */
     static final Pattern ATTACHMENT_LINE = Pattern.compile("^<[^<>]+\\.(png|jpe?g|gif|pdf|heic|docx?)>$", CI);
@@ -69,6 +99,12 @@ final class EmailRules {
     static final Pattern STREET_ADDRESS = Pattern.compile(
             "\\b\\d{1,5}\\s+(?:[A-Z][a-z]+\\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Crescent|Cres"
             + "|Boulevard|Blvd|Lane|Ln|Way|Court|Ct|Place|Pl)\\b\\.?(?:\\s+(?:NE|NW|SE|SW|N|S|E|W)\\b)?");
+    /** City + region + code: "Oakville, ON L6H 0Z9", "Millbrook, Oregon 97000", "Portland OR 97201-1234" */
+    static final Pattern CITY_LINE = Pattern.compile(
+            "\\b[A-Z][a-z]+(?:[ -][A-Z][a-z]+){0,2}(?:,?\\s*[A-Z]{2}|,\\s*[A-Z][a-z]+(?: [A-Z][a-z]+)?),?\\s+"
+            + "(?:[A-Z]\\d[A-Z]\\s?\\d[A-Z]\\d|\\d{5}(?:-\\d{4})?)\\b");
+    /** Card digits: "ending in 4417" */
+    static final Pattern CARD_ENDING = Pattern.compile("\\bending (?:in|with)\\s+\\d{4}\\b", CI);
     static final Pattern POSTAL_CODE = Pattern.compile("\\b[A-Z]\\d[A-Z]\\s?\\d[A-Z]\\d\\b");   // Canadian
     static final Pattern ORDER_NUMBER = Pattern.compile("#\\s?[A-Za-z]*-?\\d{3,}");
     static final Pattern PHONE = Pattern.compile("(\\+?1[\\s.-]?)?\\(?\\b\\d{3}\\)?[\\s.-]?\\d{3}[\\s.-]?\\d{4}\\b");
@@ -77,7 +113,11 @@ final class EmailRules {
     static final Set<String> NOT_NAMES = Set.of("team", "fuchsia", "shoes", "customer", "care", "sizing");
 
     /** The first line after a sign-off, if it looks like a name: "Arshia", "Charlene Dunn" */
-    static final Pattern SIGNATURE_NAME = Pattern.compile("^[A-Z][a-z]+(?: [A-Z][a-z]+){0,2}$");
+    static final Pattern SIGNATURE_NAME = Pattern.compile("^" + NAME_WORD + "(?: " + NAME_WORD + "){0,2}$");
+
+    /** "my name is Rosalind Featherstone" (group 1 = the name). Only "my name" ignores case. */
+    static final Pattern INTRODUCED_NAME = Pattern.compile(
+            "\\b(?i:my name is|my name['\u2019]s)\\s+(" + NAME_WORD + "(?: " + NAME_WORD + "){0,2})");
 
     // ---------- contact-form emails ----------
 

@@ -80,7 +80,7 @@ class DatabaseTest {
     void everyColumnIsRequired() throws SQLException {
         List<List<Object>> optional = TestDatabase
                 .query("SELECT table_name, column_name FROM information_schema.columns "
-                        + "WHERE table_name IN ('documents', 'qa_entries', 'qa_embeddings', 'embedding_usage') AND is_nullable = 'YES'");
+                        + "WHERE table_name IN ('documents', 'qa_entries', 'qa_embeddings', 'embedding_usage', 'answer_usage') AND is_nullable = 'YES'");
         assertTrue(optional.isEmpty(), "these columns allow empty values: " + optional);
     }
 
@@ -88,7 +88,7 @@ class DatabaseTest {
     void migration_isSafeToRunAgain() throws SQLException {
         assertDoesNotThrow(() -> Database.migrate(TestDatabase.dataSource()));
 
-        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true), List.of("4", true), List.of("5", true)), TestDatabase.query(
+        assertEquals(List.of(List.of("1", true), List.of("2", true), List.of("3", true), List.of("4", true), List.of("5", true), List.of("6", true)), TestDatabase.query(
                 "SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"));
     }
 
@@ -298,5 +298,25 @@ class DatabaseTest {
     @Test
     void usageForZeroEntries_isRejected() {
         assertRejected(CHECK, "INSERT INTO embedding_usage (tokens, entries, model) VALUES (10, 0, 'm')");
+    }
+
+    // ---------- answer_usage ----------
+
+    @Test
+    void migration_createsTheAnswerUsageTable_withoutTheQuestion() throws SQLException {
+        // No question or reply column: what customers ask is never stored
+        assertEquals(List.of("id", "tokens", "model", "created_at"), columnsOf("answer_usage"));
+    }
+
+    @Test
+    void negativeAnswerTokens_areRejected_butZeroIsFine() throws SQLException {
+        assertRejected(CHECK, "INSERT INTO answer_usage (tokens, model) VALUES (-1, 'm')");
+        assertEquals(1, TestDatabase.update("INSERT INTO answer_usage (tokens, model) VALUES (0, 'm')"));
+    }
+
+    @Test
+    void answerUsage_needsTokensAndAModel() {
+        assertRejected(NOT_NULL, "INSERT INTO answer_usage (model) VALUES ('m')");
+        assertRejected(NOT_NULL, "INSERT INTO answer_usage (tokens) VALUES (10)");
     }
 }

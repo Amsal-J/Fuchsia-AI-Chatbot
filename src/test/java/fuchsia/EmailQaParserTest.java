@@ -451,7 +451,7 @@ class EmailQaParserTest {
 
         assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
                 + "Which size should I order in the Mira ankle boot?", cleaned.get(0), "name-only signature line dropped");
-        assertEquals("Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+        assertEquals("Sorry, one more thing – I live in Calgary ([address], [postal code]). "
                 + "Do you ship to Canada, and how much does it cost?", cleaned.get(1), "sign-off cut the name and phone");
         assertTrue(cleaned.get(2).startsWith("For wide feet we recommend"), cleaned.get(2));
         assertFalse(cleaned.get(2).contains("Okafor"));
@@ -605,7 +605,7 @@ class EmailQaParserTest {
         assertEquals(1, pairs.size());
         assertEquals("I have quite wide feet (EE) and I'm between a 7.5 and an 8 in most brands. "
                 + "Which size should I order in the Mira ankle boot?\n\n"
-                + "Sorry, one more thing &ndash; I live in Calgary ([address], [postal code]). "
+                + "Sorry, one more thing – I live in Calgary ([address], [postal code]). "
                 + "Do you ship to Canada, and how much does it cost?", pairs.get(0).question());
         assertTrue(pairs.get(0).answer().startsWith("For wide feet we recommend going up half a size"));
         assertTrue(pairs.get(0).answer().endsWith("orders over $150 ship free."));
@@ -721,5 +721,169 @@ class EmailQaParserTest {
                 new ThreadMessage("team@fuchsiashoes.com", null, true, "Sure thing.\n\nBest Regards,\nArshia\nTeam Fuchsia"));
 
         assertEquals(Set.of("Arshia"), EmailQaParser.collectNames(messages));
+    }
+
+    // ---------- ruleset fixes: HTML codes ----------
+
+    @Test
+    void html_namedAndNumericCodes_areDecoded() {
+        assertEquals("7 \u2013 8, it\u2019s \u201Cwide\u201D\u2026",
+                EmailQaParser.htmlToText("7 &ndash; 8, it&rsquo;s &ldquo;wide&rdquo;&hellip;"));
+        assertEquals("\u2013 \u2013 '", EmailQaParser.htmlToText("&#8211; &#x2013; &#39;"));
+    }
+
+    @Test
+    void html_unknownCodesAndPlainAmpersands_areLeftAlone() {
+        assertEquals("&bogus; R&D; black & white", EmailQaParser.htmlToText("&bogus; R&D; black & white"));
+    }
+
+    // ---------- ruleset fixes: greetings ----------
+
+    @Test
+    void greeting_ofAnyCommonShape_isRemoved() {
+        for (String greeting : List.of("Hi Marcus,", "hi mira,", "Hello", "Hello there!", "Good morning!",
+                "Hi Fuchsia Team,", "Dear Sir or Madam,", "Hello, Mira", "Hi Anne-Marie")) {
+            assertEquals("Do they stretch?", EmailQaParser.clean(greeting + "\nDo they stretch?", Set.of()), greeting);
+        }
+    }
+
+    @Test
+    void firstLineThatOnlyStartsLikeAGreeting_isKept() {
+        for (String line : List.of("Hello I just received my order", "Hi do you ship to Canada",
+                "Hey quick question about sizing")) {
+            assertEquals(line + "\nThanks for any help with it.",
+                    EmailQaParser.clean(line + "\nThanks for any help with it.", Set.of()));
+        }
+    }
+
+    // ---------- ruleset fixes: sign-offs and phone signatures ----------
+
+    @Test
+    void newSignOffs_cutTheSignatureBelow() {
+        for (String signOff : List.of("Very Respectfully,", "Respectfully,", "Thanks in advance!",
+                "Many thanks in advance,", "Thank you in advance.", "Thank you so much!", "Have a lovely day,",
+                "Have a great weekend!", "Wishing you a lovely day!")) {
+            assertEquals("Do they stretch?",
+                    EmailQaParser.clean("Do they stretch?\n\n" + signOff + "\nPat\nUnit 12", Set.of()), signOff);
+        }
+    }
+
+    @Test
+    void thankYouAsTheOpeningLine_doesNotDeleteTheMessage() {
+        assertEquals("Can I also exchange them?",
+                EmailQaParser.clean("Hi Mira,\n\nThank you!\n\nCan I also exchange them?\n\nThanks,\nPat", Set.of()));
+    }
+
+    @Test
+    void messageThatIsOnlyAThankYou_isStillEmpty() {
+        assertEquals("", EmailQaParser.clean("Thank you so much!\nPat", Set.of("Pat")));
+    }
+
+    @Test
+    void otherPhoneSignatures_areDropped_withTheirLinks() {
+        for (String signature : List.of("Sent from AOL on Android\n<https://aolapp.example.com/link?pid=1&c=US>",
+                "Sent from Yahoo Mail for iPad <https://mail.example.com/ipad>",
+                "Get Outlook for iOS<https://aka.example.com/ios>", "Sent from my Galaxy")) {
+            assertEquals("Do they stretch?",
+                    EmailQaParser.clean("Do they stretch?\n\n" + signature, Set.of()), signature);
+        }
+        assertEquals("Sent from Toronto last week", EmailQaParser.clean("Sent from Toronto last week", Set.of()),
+                "an ordinary sentence is kept");
+    }
+
+    // ---------- ruleset fixes: redaction ----------
+
+    @Test
+    void redact_removesLinks_butKeepsThePunctuationAfterThem() {
+        assertEquals("order [order number]\n",
+                EmailQaParser.redact("order #772915604381\n<https://www.example.com/track/?trknbr=772915604381>", Set.of()));
+        assertEquals("I used , then this: .",
+                EmailQaParser.redact("I used https://example.com/a, then this: http://example.com/b?c=1.", Set.of()));
+    }
+
+    @Test
+    void redact_cityWithAZipOrPostalCode_becomesOneAddress() {
+        for (String line : List.of("Oakville, ON L6H 0Z9", "Millbrook, Oregon 97000", "Portland OR 97201-1234",
+                "New York, NY 10001")) {
+            assertEquals("[address]", EmailQaParser.redact(line, Set.of()), line);
+        }
+    }
+
+    @Test
+    void redact_cityWithoutACode_isKept() {
+        String text = "Do you ship to Toronto, ON? I want the Starling Flat in US 10.";
+
+        assertEquals(text, EmailQaParser.redact(text, Set.of()));
+    }
+
+    @Test
+    void redact_cardDigits() {
+        assertEquals("the card [card] was charged", EmailQaParser.redact("the card ending in 4417 was charged", Set.of()));
+    }
+
+    // ---------- ruleset fixes: names ----------
+
+    @Test
+    void collectNames_findsANameIntroducedInTheText() {
+        List<ThreadMessage> messages = List.of(new ThreadMessage("sunny@example.org", null, false,
+                "Hello, my name is Rosalind Featherstone.  I just received a lovely pair."));
+
+        assertEquals(Set.of("Rosalind Featherstone", "Rosalind", "Featherstone"), EmailQaParser.collectNames(messages));
+    }
+
+    @Test
+    void collectNames_findsHyphenatedSignatures() {
+        List<ThreadMessage> messages = List.of(new ThreadMessage("corinne@example.net", null, false,
+                "Can I get a refund?\n\nBest regards,\nCorinne Abernathy-Pryce"));
+
+        assertEquals(Set.of("Corinne Abernathy-Pryce", "Corinne", "Abernathy-Pryce"),
+                EmailQaParser.collectNames(messages));
+    }
+
+    // ---------- ruleset fixes: the forwarded samples ----------
+
+    @Test
+    void forwardedSamples_giveTheExpectedNumberOfPairs() throws IOException {
+        assertEquals(2, PARSER.parse(sample("sample-fwd-aol-restock-followup.eml")).size());
+        assertEquals(1, PARSER.parse(sample("sample-fwd-gmail-size-exchange.eml")).size());
+        assertEquals(1, PARSER.parse(sample("sample-fwd-outlook-multi-question.eml")).size());
+        assertEquals(1, PARSER.parse(sample("sample-fwd-samsung-return-label.eml")).size());
+        assertEquals(1, PARSER.parse(sample("sample-fwd-yahoo-ipad-expedite.eml")).size());
+        assertEquals(0, PARSER.parse(sample("sample-fwd-contact-form-no-reply.eml")).size(), "never answered");
+        assertEquals(0, PARSER.parse(sample("sample-fwd-order-confirmation-question.eml")).size(), "never answered");
+    }
+
+    @Test
+    void forwardedGmailSample_keepsTheOpeningSentence_andDropsTheTrackingLink() throws IOException {
+        String question = PARSER.parse(sample("sample-fwd-gmail-size-exchange.eml")).get(0).question();
+
+        assertTrue(question.startsWith("Hello I just received my order"), question);
+        assertTrue(question.endsWith("Please advise how to do this."), question);
+        assertFalse(question.contains("http"), question);
+    }
+
+    @Test
+    void forwardedOutlookSample_endsAtTheLastQuestion() throws IOException {
+        String question = PARSER.parse(sample("sample-fwd-outlook-multi-question.eml")).get(0).question();
+
+        assertTrue(question.endsWith("- Can you gift wrap the order? It's a present for my sister."), question);
+    }
+
+    @Test
+    void forwardedSamples_leakNoPersonalDetails() throws IOException {
+        List<String> secrets = List.of("Corinne", "Abernathy", "Rosalind", "Featherstone", "sunnydaysgal", "Lena",
+                "Vasquez", "Beatrice", "Lindqvist", "Anjali", "Mehra", "Mira", "Willowmere", "Oakville", "L6H",
+                "555-0142", "772915604381", "48213", "48377", "@example", "http", "Sent from", "Team Fuchsia");
+
+        for (String file : List.of("sample-fwd-aol-restock-followup.eml", "sample-fwd-gmail-size-exchange.eml",
+                "sample-fwd-outlook-multi-question.eml", "sample-fwd-samsung-return-label.eml",
+                "sample-fwd-yahoo-ipad-expedite.eml")) {
+            for (QaPair pair : PARSER.parse(sample(file))) {
+                for (String secret : secrets) {
+                    assertFalse(pair.question().contains(secret), secret + " leaked into a question in " + file);
+                    assertFalse(pair.answer().contains(secret), secret + " leaked into an answer in " + file);
+                }
+            }
+        }
     }
 }

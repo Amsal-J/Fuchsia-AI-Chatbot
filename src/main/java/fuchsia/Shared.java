@@ -41,6 +41,17 @@ public final class Shared {
                         .build());
     }
 
+    // --------------- workflow 4: answering customer questions ---------------
+    public static final String ANSWER_TASK_QUEUE = "FUCHSIA_ANSWERING_TASK_QUEUE";
+    public static final String ANSWER_WORKFLOW_ID_PREFIX = "fuchsia-answer-";
+    public static final int MAX_QUESTION_CHARS = 300;
+    public static final int RETRIEVAL_LIMIT = 5;
+    // Pairs less similar than this are ignored (1.0 = same meaning). A starting guess: tune with real scores.
+    public static final double MIN_SIMILARITY = 0.6;
+    // Most tokens workflow 4 may spend in any 24 hours. Separate from embedding's cap.
+    public static final long ANSWER_TOKENS_PER_DAY = 1_000_000;
+    public static final String SUPPORT_FORM_URL = "https://fuchsiashoes.com/pages/contact-us";
+
     private Shared() {
     }
 }
