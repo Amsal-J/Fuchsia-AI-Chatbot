@@ -75,6 +75,32 @@ services:
       temporal:
         condition: service_healthy
 
+  embedding-worker:
+    build: .
+    image: fuchsia-ai-chatbot:latest
+    command: ["fuchsia.EmbeddingWorker"]
+    env_file: .env
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DB_HOST: postgres
+      # Stage 3 adds the OpenAI key here, to this service only
+    depends_on:
+      temporal:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  embedding-starter:
+    build: .
+    image: fuchsia-ai-chatbot:latest
+    command: ["fuchsia.EmbeddingStarter"]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    depends_on:
+      temporal:
+        condition: service_healthy
+
   grpc-server:
     build: .
     image: fuchsia-ai-chatbot:latest

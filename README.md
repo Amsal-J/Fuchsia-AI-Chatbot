@@ -10,10 +10,16 @@ browser ──HTTP :8080──▶ web server ──gRPC :50051──▶ gRPC ser
                          test client ──gRPC :50051──┘
 ```
 
+```
+documents ──workflow 2: split──▶ qa_entries ──reviewer approves──▶ workflow 3: embed (OpenAI) ──▶ qa_embeddings
+```
+
 - **Web UI** (`fuchsia.WebServer`): serves the client upload page at http://localhost:8080 and forwards each uploaded file to the gRPC server with the same `UploadFile` call the test client uses. Browsers can't speak to the gRPC server directly, so this server translates between the two. The page files live in `src/main/resources/static/`.
 - **gRPC server** (`fuchsia.FileIngestionServer`): accepts file uploads and writes them to `folder1`, tagging each name with its upload time in UTC (`report.pdf` → `report_20261207T214012345.pdf`) so re-uploads of the same name are kept as separate files. Rejects invalid filenames (path separators, leading `.`, over 236 characters), empty files, and files over 50 MB.
 - **Temporal worker** (`fuchsia.IngestionWorker`): polls `folder1` every 60s and stores new files in the `documents` table.
 - **Test client** (`fuchsia.FileIngestionClient`): uploads files to the gRPC server. Will be replaced by the email inbox in a later phase.
+- **Splitting worker** (`fuchsia.SplittingWorker`): every 60s claims up to 10 unscanned documents, splits each email into question/answer pairs with customer details removed, and stores them in `qa_entries` for review.
+- **Embedding worker** (`fuchsia.EmbeddingWorker`): every 60s finds up to 10 approved pairs that aren't embedded yet, turns them into vectors with OpenAI's `text-embedding-3-small` (1536 numbers per pair, question and answer embedded together) in one request, and stores them in `qa_embeddings` (pgvector). Nothing is flagged, so a batch that fails is simply found again on the next poll. *The OpenAI client is built in the next stage; until then the worker runs but every batch fails with "not built yet".*
 
 The gRPC server and the Temporal sync are independent: they only share `folder1`. Either can run without the other.
 
@@ -33,6 +39,7 @@ docker compose up --build
 
 - Drop files into `folder1/`. They're stored in the `documents (filename, content, size_bytes, sha256, content_type)` table on the next poll (every 60s), then removed from `folder1/`.
 - Every 60s it claims up to 10 unscanned documents, splits each into question/answer pairs and stores them in `qa_entries` as unprocessed. Duplicate pairs (same fingerprint) are skipped.
+- Every 60s it embeds up to 10 approved pairs into `qa_embeddings`. Pairs already embedded (same fingerprint) are skipped, and the splitter never sends an already-embedded pair back to review.
 - Temporal Web UI: http://localhost:8233
 - Web UI: http://localhost:8080 (starts automatically with `docker compose up`)
 - gRPC server: `localhost:50051` (starts automatically with `docker compose up`)
@@ -109,6 +116,8 @@ mvn compile exec:java -Dexec.mainClass="fuchsia.IngestionWorker"
 mvn compile exec:java -Dexec.mainClass="fuchsia.IngestionStarter"
 mvn compile exec:java -Dexec.mainClass="fuchsia.SplittingWorker"
 mvn compile exec:java -Dexec.mainClass="fuchsia.SplittingStarter"
+mvn compile exec:java -Dexec.mainClass="fuchsia.EmbeddingWorker"
+mvn compile exec:java -Dexec.mainClass="fuchsia.EmbeddingStarter"
 ```
 
 To run the gRPC server and the web UI from the dev container (separate terminals):
@@ -138,10 +147,14 @@ where "your user" and "your db" is going to be filled in with your .env variable
 
 Run the worker and starter in separate terminals (use the split-terminal button in VS Code's terminal panel).
 
-To terminate the workflow use:
+To terminate the workflows use (only the ones you started):
 ```bash
 temporal workflow terminate --workflow-id fuchsia-ingestion --reason "testing complete"
+temporal workflow terminate --workflow-id fuchsia-splitter --reason "testing complete"
+temporal workflow terminate --workflow-id fuchsia-embedder --reason "testing complete"
 ```
+
+If you build while VS Code is also rebuilding, a run can fail with `NoClassDefFoundError` or Flyway saying "no migration could be resolved": both tools are writing to `target/` at once. Wait for VS Code's Java status to finish building, then run again.
 
 To exit: click the `><` button in the bottom-left → **Reopen Folder Locally**. This also stops the containers.
 
@@ -161,13 +174,15 @@ This removes only the OS-specific files. The next build downloads the right vers
 
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
 
-The suite (213 tests) covers:
+The suite (266 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts
 - **gRPC service**: uploads, rejections, concurrent uploads, disk failures (uses an in-process gRPC server)
-- **gRPC server**: start/stop, port handling, the 4 MB message limit
+- **gRPC server**: start/stop, port handling, the 50 MB message limit
 - **gRPC client**: success and failure results, client-side size check
 - **Handoff**: files uploaded via gRPC are found and stored by the Temporal sync
 - **Web server**: serving the page, forwarding uploads to gRPC, and turning gRPC errors (duplicate, invalid name, empty, too large, server down) into HTTP errors the page shows in red
 - **Database**: the tables and every rule in them (DatabaseTest), against a throwaway Postgres started by Testcontainers. Docker must be running.
+- **Splitting**: claiming documents without handing one out twice, storing pairs, skipping duplicates and already-embedded pairs, unparseable files, all-or-nothing inserts; the splitting workflow's polling and failure handling
+- **Embedding**: finding approved pairs that aren't embedded, one client call per batch, using the stored fingerprint, skipping deleted entries, rejecting a wrong number or size of vectors without retries, all-or-nothing inserts; the embedding workflow's polling, retries and self-healing on the next poll. A fake client stands in for OpenAI, so tests never need an API key

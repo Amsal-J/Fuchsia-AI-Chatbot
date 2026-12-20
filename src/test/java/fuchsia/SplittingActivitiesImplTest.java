@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.util.Collections;
 
 /** Workflow 2's activities against a real PostgreSQL, with a fake parser standing in for Stage 3. */
 class SplittingActivitiesImplTest {
@@ -209,6 +210,21 @@ class SplittingActivitiesImplTest {
 
         assertEquals(1, activities.splitDocument(doc.toString()));
         assertEquals(1, entryCount());
+    }
+
+    @Test
+    void split_skipsPairsTheChatbotAlreadyKnows() throws SQLException {
+        // Approved and embedded from an earlier email, whose document was then rejected/deleted:
+        // only the embedding is left, so qa_entries has no row to conflict with
+        TestDatabase.update("INSERT INTO qa_embeddings (fingerprint, question, answer, embedding, model) "
+                + "VALUES (?, ?, ?, ?::vector, 'm')", HOURS.fingerprint(), HOURS.question(), HOURS.answer(),
+                "[" + String.join(",", Collections.nCopies(Shared.EMBEDDING_DIMENSIONS, "0.5")) + "]");
+        parserReturns = List.of(HOURS, SHIPPING);
+
+        int stored = activities.splitDocument(insertDocument("a.eml").toString());
+
+        assertEquals(1, stored, "reviewers never see an already-embedded pair again");
+        assertEquals(List.of(List.of(SHIPPING.question())), TestDatabase.query("SELECT question FROM qa_entries"));
     }
 
     @Test
