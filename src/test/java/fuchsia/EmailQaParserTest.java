@@ -646,4 +646,80 @@ class EmailQaParserTest {
     void parse_notAnEmail_throwsIllegalArgument_soTheActivityFailsWithoutRetries() {
         assertThrows(IllegalArgumentException.class, () -> PARSER.parse(bytes("just some notes, no headers")));
     }
+
+    // ---------- contact forms ----------
+
+    @Test
+    void parse_contactFormThread_keepsOnlyTheCustomersOwnMessage() throws IOException {
+        List<QaPair> pairs = PARSER.parse(sample("sample-contact-form-thread.eml"));
+
+        assertEquals(1, pairs.size(), "form question + team reply; the customer's thank-you is unanswered");
+        assertEquals("Hello, I see two charges on my credit card for my last order. I only bought one pair of boots.\n"
+                + "Can you check whether I was billed twice? Thanks.", pairs.get(0).question());
+        assertEquals("Thanks for reaching out. I checked order [order number] and there is only one completed "
+                + "payment of $129.40.\nThe second line on your statement is a temporary authorization, and it "
+                + "drops off within 3 to 5 business days.", pairs.get(0).answer());
+    }
+
+    @Test
+    void parse_contactFormThread_leaksNoPersonalDetails() throws IOException {
+        for (QaPair pair : PARSER.parse(sample("sample-contact-form-thread.eml"))) {
+            for (String secret : List.of("Dana", "Whitfield", "Mira", "example.net", "613", "FS-31877",
+                    "Country Code", "contact form", "spam filtering")) {
+                assertFalse(pair.question().contains(secret), secret + " leaked into: " + pair.question());
+                assertFalse(pair.answer().contains(secret), secret + " leaked into: " + pair.answer());
+            }
+        }
+    }
+
+    @Test
+    void unwrapForm_takesTheSenderFromTheFormFields_andAlwaysCountsAsCustomer() {
+        // Forwarded by the team, so the header says team@ - but it's still the customer's question
+        ThreadMessage form = new ThreadMessage("team@fuchsiashoes.com", "Team Fuchsia", true, """
+                You received a new message from your online store's contact form.
+                *Name:*
+
+                Pat Example
+
+                *Email:*
+
+                Pat@Example.com
+
+                *Body:*
+
+                Do you ship to Canada?
+                Note: I'm in Ottawa.
+
+                You can enable spam filtering for contact forms in online store preferences.""");
+
+        ThreadMessage unwrapped = EmailQaParser.unwrapForm(form);
+
+        assertEquals("pat@example.com", unwrapped.senderAddress());
+        assertEquals("Pat Example", unwrapped.senderName());
+        assertFalse(unwrapped.fromTeam());
+        assertEquals("Do you ship to Canada?\nNote: I'm in Ottawa.", unwrapped.body(), "label-like lines in the message stay");
+    }
+
+    @Test
+    void unwrapForm_leavesOrdinaryMessagesAlone() {
+        ThreadMessage normal = new ThreadMessage("pat@example.com", "Pat", false, "Do you ship to Canada?");
+
+        assertSame(normal, EmailQaParser.unwrapForm(normal));
+    }
+
+    @Test
+    void nameFromWroteLine_skipsATimeZone() {
+        assertEquals("Team Fuchsia", EmailQaParser.nameFromWroteLine(
+                "On Monday, March 9, 2026 at 11:05:18 AM PST, Team Fuchsia <team@fuchsiashoes.com> wrote:"));
+        assertEquals("Marcus Delgado", EmailQaParser.nameFromWroteLine(
+                "On Wed, Mar 4, 2026 at 9:41 AM Marcus Delgado <marcus.delgado87@example.com> wrote:"));
+    }
+
+    @Test
+    void collectNames_picksUpANameSignedAfterASignOff() {
+        List<ThreadMessage> messages = List.of(
+                new ThreadMessage("team@fuchsiashoes.com", null, true, "Sure thing.\n\nBest Regards,\nArshia\nTeam Fuchsia"));
+
+        assertEquals(Set.of("Arshia"), EmailQaParser.collectNames(messages));
+    }
 }

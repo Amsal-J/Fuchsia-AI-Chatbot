@@ -39,6 +39,7 @@ class FileIngestionClientTest {
 
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
+                .maxInboundMessageSize(FileIngestionServer.MAX_MESSAGE_BYTES)  // same 50 MB limit as the real server
                 .addService(new FileIngestionServiceImpl(folder1, () -> FIXED_TIME))
                 .build()
                 .start();

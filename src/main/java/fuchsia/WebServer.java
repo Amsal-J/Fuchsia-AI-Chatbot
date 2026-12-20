@@ -1,9 +1,15 @@
 package fuchsia;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import fuchsia.grpc.FileIngestionServiceGrpc;
+import fuchsia.grpc.ListPendingRequest;
+import fuchsia.grpc.PendingEntry;
+import fuchsia.grpc.ApproveRequest;
+import fuchsia.grpc.RejectRequest;
+import fuchsia.grpc.ReviewServiceGrpc;
 import fuchsia.grpc.UploadFileRequest;
 import fuchsia.grpc.UploadFileResponse;
 import io.grpc.ManagedChannel;
@@ -15,12 +21,16 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import fuchsia.grpc.ListApprovedRequest;
 
 /**
  * The client-facing web server. It does two jobs:
@@ -31,18 +41,25 @@ import org.slf4j.LoggerFactory;
  *
  *   browser --HTTP POST /api/upload--> WebServer --gRPC UploadFile--> FileIngestionServer --> folder1
  *
+ * 3. Backs the File Review tab: GET /api/review lists pending pairs, and
+ *    POST /api/review/{entryId}/approve or /reject act on one, all forwarded to the gRPC ReviewService.
+ *
  * Browsers can't speak gRPC directly, so this class is the translator between the two.
- * It never writes to folder1 itself; the gRPC server stays the only thing that does.
+ * It never writes to folder1 or touches the database itself; the gRPC server does both.
  */
 public class WebServer {
 
     private static final Logger log = LoggerFactory.getLogger(WebServer.class);
 
-    /** Same limit as the test client: gRPC's 4 MB message limit minus room for the filename. */
+    /** Same 50 MB limit as the test client and the page. */
     static final long MAX_FILE_BYTES = FileIngestionClient.MAX_FILE_BYTES;
+
+    private static final String TOO_LARGE = "file is too large (max " + MAX_FILE_BYTES / (1024 * 1024) + " MB).";
 
     /** How long to wait for the gRPC server to answer one upload. */
     static final long GRPC_DEADLINE_SECONDS = 10;
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final Map<String, String> CONTENT_TYPES = Map.of(
             "html", "text/html; charset=utf-8",
@@ -56,7 +73,8 @@ public class WebServer {
                 .build();
 
         HttpServer server = start(Shared.WEB_BIND, Shared.WEB_PORT,
-                FileIngestionServiceGrpc.newBlockingStub(channel));
+                FileIngestionServiceGrpc.newBlockingStub(channel),
+                ReviewServiceGrpc.newBlockingStub(channel));
 
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -75,8 +93,17 @@ public class WebServer {
      */
     static HttpServer start(String bindAddress, int port,
                             FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub) throws IOException {
+        return start(bindAddress, port, stub, null);
+    }
+
+    /** Same, plus the review endpoints. A null reviewStub makes them answer 503. */
+    static HttpServer start(String bindAddress, int port,
+                            FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub,
+                            ReviewServiceGrpc.ReviewServiceBlockingStub reviewStub) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
         server.createContext("/api/upload", exchange -> handleUpload(exchange, stub));
+        server.createContext("/api/review", exchange -> handleReview(exchange, reviewStub));
+        server.createContext("/api/approved", exchange -> handleApproved(exchange, reviewStub));
         server.createContext("/", WebServer::handleStatic);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor()); // one thread per request
         server.start();
@@ -117,7 +144,7 @@ public class WebServer {
             // Read at most one byte past the limit, so a huge upload can't fill memory.
             byte[] content = exchange.getRequestBody().readNBytes((int) MAX_FILE_BYTES + 1);
             if (content.length > MAX_FILE_BYTES) {
-                sendText(exchange, 413, "file is too large (max 4 MB).");
+                sendText(exchange, 413, TOO_LARGE);
                 return;
             }
 
@@ -130,7 +157,7 @@ public class WebServer {
 
             try {
                 UploadFileResponse response = stub
-                        .withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+                        .withDeadlineAfter(FileIngestionClient.UPLOAD_DEADLINE_SECONDS, TimeUnit.SECONDS)
                         .uploadFile(request);
                 log.info("Forwarded {} ({} bytes) to gRPC: {}", filename, content.length, response.getMessage());
                 sendText(exchange, 200, response.getMessage());
@@ -153,12 +180,124 @@ public class WebServer {
         switch (e.getStatus().getCode()) {
             case INVALID_ARGUMENT -> sendText(exchange, 400, description);   // e.g. "File is empty"
             case ALREADY_EXISTS -> sendText(exchange, 409, description);     // "A file named 'x' already exists"
-            case RESOURCE_EXHAUSTED -> sendText(exchange, 413, "file is too large (max 4 MB).");
+            case RESOURCE_EXHAUSTED -> sendText(exchange, 413, TOO_LARGE);
             case UNAVAILABLE -> sendText(exchange, 503, "the upload service is not running right now.");
             case DEADLINE_EXCEEDED -> sendText(exchange, 504, "the upload timed out.");
             // INTERNAL and anything else: keep server details (paths, exceptions) out of the page.
             default -> sendText(exchange, 500, "the server could not save the file.");
         }
+    }
+
+    // ---------- /api/review (File Review tab) ----------
+
+    /**
+     * GET  /api/review                    -> 200 JSON [{id, documentId, filename, question, answer}, ...]
+     * POST /api/review/{entryId}/approve  -> 200 text message
+     * POST /api/review/{entryId}/reject   -> 200 text message (deletes the whole email)
+     * Errors come back as plain text with a matching status, like uploads.
+     */
+    static void handleReview(HttpExchange exchange, ReviewServiceGrpc.ReviewServiceBlockingStub stub) throws IOException {
+        try {
+            if (stub == null) {
+                sendText(exchange, 503, "the review service is not running right now.");
+                return;
+            }
+            String path = exchange.getRequestURI().getPath();
+            String method = exchange.getRequestMethod();
+            ReviewServiceGrpc.ReviewServiceBlockingStub timed =
+                    stub.withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS);
+
+            try {
+                if (path.equals("/api/review") || path.equals("/api/review/")) {
+                    if (!"GET".equals(method)) {
+                        sendText(exchange, 405, "Only GET is allowed.");
+                        return;
+                    }
+                    sendEntries(exchange, timed.listPending(ListPendingRequest.getDefaultInstance()).getEntriesList());
+                    return;
+                }
+
+                // /api/review/{entryId}/{action}
+                String[] parts = path.split("/");   // ["", "api", "review", id, action]
+                if (parts.length != 5 || !(parts[4].equals("approve") || parts[4].equals("reject"))) {
+                    sendText(exchange, 404, "Not found.");
+                    return;
+                }
+                if (!"POST".equals(method)) {
+                    sendText(exchange, 405, "Only POST is allowed.");
+                    return;
+                }
+                String entryId = parts[3];
+                String message = parts[4].equals("approve")
+                        ? timed.approve(ApproveRequest.newBuilder().setEntryId(entryId).build()).getMessage()
+                        : timed.reject(RejectRequest.newBuilder().setEntryId(entryId).build()).getMessage();
+                log.info("Review {} on {}: {}", parts[4], entryId, message);
+                sendText(exchange, 200, message);
+
+            } catch (StatusRuntimeException e) {
+                log.warn("gRPC review call failed: {}", e.getStatus());
+                String description = e.getStatus().getDescription();
+                switch (e.getStatus().getCode()) {
+                    case INVALID_ARGUMENT -> sendText(exchange, 400, description);
+                    case NOT_FOUND -> sendText(exchange, 404, description);
+                    case UNAVAILABLE -> sendText(exchange, 503, "the review service is not running right now.");
+                    case DEADLINE_EXCEEDED -> sendText(exchange, 504, "the review service timed out.");
+                    default -> sendText(exchange, 500, "the review could not be saved.");
+                }
+            }
+        } catch (RuntimeException e) {
+            log.error("Review request failed unexpectedly", e);
+            sendText(exchange, 500, "the review could not be saved.");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    // ---------- GET /api/approved (Approved tab) ----------
+
+    /** GET /api/approved -> 200 JSON in the same shape as /api/review. Read-only. */
+    static void handleApproved(HttpExchange exchange, ReviewServiceGrpc.ReviewServiceBlockingStub stub) throws IOException {
+        try {
+            if (stub == null) {
+                sendText(exchange, 503, "the review service is not running right now.");
+                return;
+            }
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendText(exchange, 405, "Only GET is allowed.");
+                return;
+            }
+            try {
+                sendEntries(exchange, stub.withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
+                        .listApproved(ListApprovedRequest.getDefaultInstance()).getEntriesList());
+            } catch (StatusRuntimeException e) {
+                log.warn("gRPC listApproved failed: {}", e.getStatus());
+                if (e.getStatus().getCode() == io.grpc.Status.Code.UNAVAILABLE) {
+                    sendText(exchange, 503, "the review service is not running right now.");
+                } else {
+                    sendText(exchange, 500, "the approved pairs could not be loaded.");
+                }
+            }
+        } catch (RuntimeException e) {
+            log.error("Approved request failed unexpectedly", e);
+            sendText(exchange, 500, "the approved pairs could not be loaded.");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    /** Both lists go to the page as [{id, documentId, filename, question, answer}, ...]. */
+    private static void sendEntries(HttpExchange exchange, List<PendingEntry> entries) throws IOException {
+        List<Map<String, String>> json = new ArrayList<>();
+        for (PendingEntry entry : entries) {
+            Map<String, String> item = new LinkedHashMap<>();
+            item.put("id", entry.getId());
+            item.put("documentId", entry.getDocumentId());
+            item.put("filename", entry.getFilename());
+            item.put("question", entry.getQuestion());
+            item.put("answer", entry.getAnswer());
+            json.add(item);
+        }
+        send(exchange, 200, "application/json; charset=utf-8", JSON.writeValueAsBytes(json));
     }
 
     // ---------- GET: the page itself ----------

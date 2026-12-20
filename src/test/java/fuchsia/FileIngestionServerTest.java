@@ -25,8 +25,6 @@ import java.util.stream.Stream;
 
 class FileIngestionServerTest {
 
-    private static final int FOUR_MB = 4 * 1024 * 1024; // gRPC's default max message size
-
     @TempDir
     Path folder1;
 
@@ -144,10 +142,23 @@ class FileIngestionServerTest {
 
     // ---------- size limits ----------
 
-    @Test
-    void fileJustUnder4MB_isAccepted() throws IOException {
+@Test
+    void fileOver4MB_isAccepted_nowThatTheLimitIsRaised() throws IOException {
         Server server = startServer(0, folder1);
-        byte[] content = new byte[FOUR_MB - 1024]; // leave room for the filename and message overhead
+        byte[] content = new byte[6 * 1024 * 1024]; // over gRPC's old default of 4 MB
+        content[0] = 1; // non-empty
+
+        UploadFileResponse response = connect(server.getPort())
+                .uploadFile(request("photos.eml", content));
+
+        assertTrue(response.getAccepted());
+        assertEquals(content.length, Files.size(onlyFileIn(folder1)));
+    }
+
+    @Test
+    void fileAtTheMaxSize_isAccepted() throws IOException {
+        Server server = startServer(0, folder1);
+        byte[] content = new byte[(int) FileIngestionClient.MAX_FILE_BYTES];
         content[0] = 1; // non-empty
 
         UploadFileResponse response = connect(server.getPort())
@@ -158,9 +169,9 @@ class FileIngestionServerTest {
     }
 
     @Test
-    void fileOver4MB_isRejected_andNothingIsWritten() throws IOException {
+    void messageOverTheLimit_isRejected_andNothingIsWritten() throws IOException {
         Server server = startServer(0, folder1);
-        byte[] content = new byte[FOUR_MB + 1];
+        byte[] content = new byte[FileIngestionServer.MAX_MESSAGE_BYTES + 1];
 
         StatusRuntimeException e = assertThrows(StatusRuntimeException.class,
                 () -> connect(server.getPort()).uploadFile(request("too-big.bin", content)));

@@ -14,10 +14,12 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.regex.Matcher;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.regex.Pattern;
 
 /** The real .eml parser: raw email bytes in, cleaned question/answer pairs out. */
@@ -30,7 +32,7 @@ public class EmailQaParser implements QaParser {
     @Override
     public List<QaPair> parse(byte[] content) {
         Email email = readEmail(content);
-        List<ThreadMessage> messages = splitThread(email);
+        List<ThreadMessage> messages = splitThread(email).stream().map(EmailQaParser::unwrapForm).toList();
         Set<String> names = collectNames(messages);
         List<ThreadMessage> cleanedMessages = new ArrayList<>();
         for (ThreadMessage message : messages) {
@@ -75,9 +77,9 @@ public class EmailQaParser implements QaParser {
                                                                                       // IllegalArgumentException for it
             }
 
-            text = text.replace("\r\n", "\n") // clean up certain text features into one consistent format for all email
-                                              // files
+            text = text.replace("\r\n", "\n") // clean up certain text features into one consistent format for all email files
                     .replace('\u00A0', ' ')
+                    .replace('\u202F', ' ')
                     .replace("\uFEFF", "");
 
             return new Email(fromAddress, fromName, text); // return the Email object
@@ -231,6 +233,63 @@ public class EmailQaParser implements QaParser {
         return m.find() ? nameFromFromLine(m.group(1)) : null;
     }
 
+    // ---------- step 2b: contact-form emails ----------
+
+    /**
+     * A store contact-form message becomes just the customer's own text (the Body field), sent by the
+     * email and name typed into the form, and always counted as a customer. Other messages pass through.
+     */
+    static ThreadMessage unwrapForm(ThreadMessage message) {
+        List<String> lines = message.body().lines().toList();
+        int intro = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (EmailRules.FORM_INTRO_LINE.matcher(lines.get(i).strip()).matches()) {
+                intro = i;
+                break;
+            }
+        }
+        if (intro < 0) {
+            return message;   // not a form
+        }
+
+        Map<String, String> fields = new HashMap<>();
+        List<String> body = new ArrayList<>();
+        String currentField = null;
+        boolean inBody = false;
+
+        for (String line : lines.subList(intro + 1, lines.size())) {
+            String s = line.strip();
+            if (EmailRules.FORM_FOOTER_LINE.matcher(s).matches()) {
+                break;
+            }
+            if (inBody) {
+                body.add(line);   // once the message starts, keep every line (even ones like "Note:")
+                continue;
+            }
+            Matcher label = EmailRules.FORM_FIELD_LINE.matcher(s);
+            if (label.matches()) {
+                String name = label.group(1).strip().toLowerCase(Locale.ROOT);
+                if (EmailRules.FORM_BODY_LABELS.contains(name)) {
+                    inBody = true;
+                } else {
+                    currentField = name;
+                }
+                continue;
+            }
+            if (currentField != null && !s.isBlank()) {
+                fields.merge(currentField, s, (a, b) -> a + " " + b);
+            }
+        }
+
+        String formEmail = fields.get("email");
+        String formName = fields.get("name");
+        return new ThreadMessage(
+                formEmail != null ? formEmail.toLowerCase(Locale.ROOT) : message.senderAddress(),
+                formName != null ? formName : message.senderName(),
+                false,
+                String.join("\n", body).strip());
+    }
+
     // ---------- step 3: clean each message ----------
 
     /** Every personal name in the thread: sender names, each part of them, and names in greetings. */
@@ -245,6 +304,15 @@ public class EmailQaParser implements QaParser {
                 Matcher greeting = EmailRules.GREETING_NAME.matcher(line.strip());
                 if (greeting.find()) {
                     found.add(greeting.group(1));
+                }
+            }
+            // The first line after a sign-off is usually the writer's name ("Best Regards," / "Arshia")
+            List<String> lines = message.body().lines().map(String::strip).toList();
+            for (int i = 0; i < lines.size(); i++) {
+                if (EmailRules.SIGN_OFF_LINE.matcher(lines.get(i)).matches()) {
+                    lines.stream().skip(i + 1).filter(l -> !l.isBlank()).findFirst()
+                            .filter(next -> EmailRules.SIGNATURE_NAME.matcher(next).matches())
+                            .ifPresent(found::add);
                 }
             }
         }

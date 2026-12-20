@@ -42,8 +42,8 @@ final class EmailRules {
     /** A bare address anywhere: name@example.com */
     static final Pattern ADDRESS = Pattern.compile("[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+");
 
-    /** In a "wrote:" line, the name sits between the time and the <email> (group 1) */
-    static final Pattern NAME_IN_WROTE_LINE = Pattern.compile("(?:AM|PM),?\\s+(.+?)\\s*<", CI);
+    /** In a "wrote:" line, the name sits between the time (and an optional time zone like PST) and the <email> */
+    static final Pattern NAME_IN_WROTE_LINE = Pattern.compile("(?i:AM|PM)(?:\\s+[A-Z]{2,5})?,?\\s+(.+?)\\s*<");
 
     // ---------- step 3: cleaning ----------
 
@@ -75,6 +75,24 @@ final class EmailRules {
 
     /** Words in sender names that aren't personal ("Team Fuchsia", "Fuchsia Shoes"): never redacted */
     static final Set<String> NOT_NAMES = Set.of("team", "fuchsia", "shoes", "customer", "care", "sizing");
+
+    /** The first line after a sign-off, if it looks like a name: "Arshia", "Charlene Dunn" */
+    static final Pattern SIGNATURE_NAME = Pattern.compile("^[A-Z][a-z]+(?: [A-Z][a-z]+){0,2}$");
+
+    // ---------- contact-form emails ----------
+
+    /** The first line of a store contact-form notification */
+    static final Pattern FORM_INTRO_LINE = Pattern.compile(
+            "^You received a new message from your online store.s contact form\\.?$", CI);
+
+    /** A field label in the form: "*Name:*", "Email:", "*Country Code:*" (group 1 = the label) */
+    static final Pattern FORM_FIELD_LINE = Pattern.compile("^\\*?([A-Za-z][A-Za-z ]{0,30}):\\*?$");
+
+    /** The footer that ends the form */
+    static final Pattern FORM_FOOTER_LINE = Pattern.compile("^You can enable spam filtering for contact forms.*$", CI);
+
+    /** Labels whose text is the customer's actual message. Everything after one of these is kept as-is. */
+    static final Set<String> FORM_BODY_LABELS = Set.of("body", "message", "comment", "comments");
 
     private EmailRules() {}
 }

@@ -1,4 +1,4 @@
-// FuchsiaAI file upload page (TypeScript source)
+// FuchsiaAI page (TypeScript source): the File Upload tab and the File Review tab
 //
 // This file is compiled to app.js by `mvn compile` (npm run build). Edit this file, never
 // the generated app.js. The browser only runs the compiled JavaScript.
@@ -18,9 +18,9 @@
 // Served and handled by fuchsia.WebServer, which forwards each file to the gRPC server.
 const UPLOAD_URL = "/api/upload";
 
-// Matches FileIngestionClient.MAX_FILE_BYTES (gRPC's 4 MB message limit minus 1 KB).
+// Matches FileIngestionClient.MAX_FILE_BYTES (50 MB, enough for emails with photo attachments).
 // Checked here so oversized files are rejected before they are sent.
-const MAX_FILE_BYTES = 4 * 1024 * 1024 - 1024;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 // ---------- Types ----------
 
@@ -177,4 +177,229 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+// ======================================================================
+// Tabs
+// ======================================================================
+
+type TabName = "upload" | "review" | "approved";
+
+// Each tab: its button, its section, and what to load when it opens
+const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; onOpen?: () => Promise<void> }> = {
+  upload: {
+    button: requireElement("tab-upload", HTMLButtonElement),
+    section: requireElement("upload-section", HTMLElement)
+  },
+  review: {
+    button: requireElement("tab-review", HTMLButtonElement),
+    section: requireElement("review-section", HTMLElement),
+    onOpen: () => loadReview()
+  },
+  approved: {
+    button: requireElement("tab-approved", HTMLButtonElement),
+    section: requireElement("approved-section", HTMLElement),
+    onOpen: () => loadApproved()
+  }
+};
+
+function showTab(name: TabName): void {
+  for (const [key, tab] of Object.entries(tabs) as [TabName, (typeof tabs)[TabName]][]) {
+    const active = key === name;
+    tab.section.hidden = !active;
+    tab.button.classList.toggle("tab-active", active);
+    if (active) {
+      tab.button.setAttribute("aria-current", "page");
+    } else {
+      tab.button.removeAttribute("aria-current");
+    }
+  }
+  void tabs[name].onOpen?.();
+}
+
+for (const name of Object.keys(tabs) as TabName[]) {
+  tabs[name].button.addEventListener("click", () => showTab(name));
+}
+
+// ======================================================================
+// File Review tab
+// ======================================================================
+// GET  /api/review                   -> JSON list of pending pairs
+// POST /api/review/{entryId}/approve -> marks one pair processed
+// POST /api/review/{entryId}/reject  -> deletes the whole email (all its pairs); re-upload after fixing the rules
+// Served by fuchsia.WebServer, which forwards to the gRPC ReviewService (the only part that touches the database).
+
+const REVIEW_URL = "/api/review";
+
+interface PendingEntry {
+  id: string;
+  documentId: string;
+  filename: string;
+  question: string;
+  answer: string;
+}
+
+const reviewList = requireElement("review-list", HTMLUListElement);
+const reviewStatus = requireElement("review-status", HTMLParagraphElement);
+const reviewRefresh = requireElement("review-refresh", HTMLButtonElement);
+
+reviewRefresh.addEventListener("click", () => void loadReview());
+
+async function loadReview(): Promise<void> {
+  reviewRefresh.disabled = true;
+  setReviewStatus("Loading...", "ok");
+  try {
+    const response = await fetch(REVIEW_URL);
+    if (!response.ok) {
+      setReviewStatus("Could not load pending pairs: " + await reasonFrom(response), "error");
+      return;
+    }
+    const entries = (await response.json()) as PendingEntry[];
+    reviewList.replaceChildren(...entries.map((entry) => renderEntry(entry, true)));
+    setReviewStatus(entries.length === 0
+      ? "Nothing to review. New emails show up here after they're split (about a minute after upload)."
+      : entries.length + " pair(s) waiting for review.", "ok");
+  } catch {
+    setReviewStatus("Could not reach the server.", "error");
+  } finally {
+    reviewRefresh.disabled = false;
+  }
+}
+
+// withButtons = false for the read-only Approved tab
+function renderEntry(entry: PendingEntry, withButtons: boolean): HTMLLIElement {
+  const card = document.createElement("li");
+  card.className = "review-card";
+  card.dataset.documentId = entry.documentId;
+
+  const source = document.createElement("p");
+  source.className = "review-source";
+  source.textContent = entry.filename;   // textContent everywhere: this text came from customer emails
+
+  card.append(source, block("Question", entry.question), block("Answer", entry.answer));
+
+  if (!withButtons) {
+    return card;
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "review-actions";
+  const approve = button("Approve", "review-approve");
+  const reject = button("Reject email", "review-reject");
+  const message = document.createElement("span");
+  message.className = "review-card-message";
+  actions.append(approve, reject, message);
+  card.append(actions);
+
+  approve.addEventListener("click", () => act(entry, "approve", card, [approve, reject], message));
+  reject.addEventListener("click", () => {
+    if (window.confirm("Reject removes the whole email \"" + entry.filename + "\" and every pair from it. "
+      + "Re-upload it once the rules are fixed. Continue?")) {
+      void act(entry, "reject", card, [approve, reject], message);
+    }
+  });
+  return card;
+}
+
+async function act(entry: PendingEntry, action: "approve" | "reject", card: HTMLLIElement,
+  buttons: HTMLButtonElement[], message: HTMLSpanElement): Promise<void> {
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const response = await fetch(REVIEW_URL + "/" + encodeURIComponent(entry.id) + "/" + action, { method: "POST" });
+    if (!response.ok) {
+      message.textContent = await reasonFrom(response);
+      message.className = "review-card-message status-error";
+      buttons.forEach((b) => (b.disabled = false));
+      return;
+    }
+    if (action === "approve") {
+      card.remove();
+    } else {
+      // The whole email is gone, so every card from it goes too
+      reviewList.querySelectorAll<HTMLLIElement>("li.review-card").forEach((other) => {
+        if (other.dataset.documentId === entry.documentId) other.remove();
+      });
+    }
+    const left = reviewList.children.length;
+    setReviewStatus((action === "approve" ? "Approved. " : "Email rejected. ")
+      + (left === 0 ? "Nothing left to review." : left + " pair(s) left."), "ok");
+  } catch {
+    message.textContent = "Could not reach the server.";
+    message.className = "review-card-message status-error";
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+function block(label: string, text: string): HTMLDivElement {
+  const wrapper = document.createElement("div");
+  wrapper.className = "review-block";
+  const heading = document.createElement("p");
+  heading.className = "review-label";
+  heading.textContent = label;
+  const body = document.createElement("p");
+  body.className = "review-text";
+  body.textContent = text;
+  wrapper.append(heading, body);
+  return wrapper;
+}
+
+function button(text: string, className: string): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = className;
+  b.textContent = text;
+  return b;
+}
+
+function setReviewStatus(text: string, kind: MessageKind): void {
+  reviewStatus.textContent = text;
+  reviewStatus.className = "review-status " + (kind === "ok" ? "status-ok" : "status-error");
+}
+
+async function reasonFrom(response: Response): Promise<string> {
+  let reason = "";
+  try {
+    reason = (await response.text()).trim();
+  } catch {
+    // fall back to the status code below
+  }
+  return reason === "" ? "server responded with status " + response.status + "." : reason;
+}
+
+// ======================================================================
+// Approved tab (read-only)
+// ======================================================================
+// GET /api/approved -> JSON list of approved pairs, same shape as /api/review
+
+const APPROVED_URL = "/api/approved";
+
+const approvedList = requireElement("approved-list", HTMLUListElement);
+const approvedStatus = requireElement("approved-status", HTMLParagraphElement);
+const approvedRefresh = requireElement("approved-refresh", HTMLButtonElement);
+
+approvedRefresh.addEventListener("click", () => void loadApproved());
+
+async function loadApproved(): Promise<void> {
+  approvedRefresh.disabled = true;
+  setStatus(approvedStatus, "Loading...", "ok");
+  try {
+    const response = await fetch(APPROVED_URL);
+    if (!response.ok) {
+      setStatus(approvedStatus, "Could not load approved pairs: " + await reasonFrom(response), "error");
+      return;
+    }
+    const entries = (await response.json()) as PendingEntry[];
+    approvedList.replaceChildren(...entries.map((entry) => renderEntry(entry, false)));
+    setStatus(approvedStatus, entries.length === 0
+      ? "No approved pairs yet. Approve some in the File Review tab."
+      : entries.length + " approved pair(s).", "ok");
+  } catch {
+    setStatus(approvedStatus, "Could not reach the server.", "error");
+  } finally {
+    approvedRefresh.disabled = false;
+  }
+}
+
+function setStatus(element: HTMLParagraphElement, text: string, kind: MessageKind): void {
+  element.textContent = text;
+  element.className = "review-status " + (kind === "ok" ? "status-ok" : "status-error");
 }

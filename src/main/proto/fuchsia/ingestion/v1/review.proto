@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package fuchsia.ingestion.v1;
+
+option java_multiple_files = true;
+option java_outer_classname = "ReviewProto";
+option java_package = "fuchsia.grpc";
+
+// The review tab's backend: list the pairs waiting for a human, approve one, or reject its whole email.
+// Only the gRPC server talks to the database; the web server just forwards these calls.
+service ReviewService {
+  rpc ListPending(ListPendingRequest) returns (ListPendingResponse);
+  rpc ListApproved(ListApprovedRequest) returns (ListApprovedResponse);
+  rpc Approve(ApproveRequest) returns (ApproveResponse);
+  // Deletes the whole document the entry came from (and, by cascade, all its entries).
+  rpc Reject(RejectRequest) returns (RejectResponse);
+}
+
+message ListPendingRequest {}
+
+message PendingEntry {
+  string id = 1;
+  string document_id = 2;
+  string filename = 3;
+  string question = 4;
+  string answer = 5;
+}
+
+message ListPendingResponse {
+  repeated PendingEntry entries = 1;
+}
+
+message ListApprovedRequest {}
+
+message ListApprovedResponse {
+  repeated PendingEntry entries = 1;
+}
+
+message ApproveRequest {
+  string entry_id = 1;
+}
+
+message ApproveResponse {
+  string message = 1;
+}
+
+message RejectRequest {
+  string entry_id = 1;
+}
+
+message RejectResponse {
+  string message = 1;
+}

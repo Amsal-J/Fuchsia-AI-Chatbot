@@ -15,8 +15,16 @@ import java.util.concurrent.TimeUnit;
 
 public class FileIngestionClient {
 
-    /** gRPC's 4 MB message limit, minus room for the filename and protobuf overhead. */
-    static final long MAX_FILE_BYTES = 4L * 1024 * 1024 - 1024;
+    /**
+     * Largest file accepted anywhere (page, web server, client): 50 MB.
+     * Emails with photo attachments are often over gRPC's default 4 MB, and Gmail's 25 MB attachment
+     * limit grows by about a third once encoded inside an .eml, so 50 MB covers anything Gmail can send.
+     * The gRPC server raises its message limit to match (FileIngestionServer.MAX_MESSAGE_BYTES).
+     */
+    static final long MAX_FILE_BYTES = 50L * 1024 * 1024;
+
+    /** How long one upload may take. Generous, since a 50 MB file over a slow link needs time. */
+    static final long UPLOAD_DEADLINE_SECONDS = 120;
 
     /** The outcome of one upload. */
     record UploadResult(String filename, boolean success, String detail) {
@@ -65,7 +73,7 @@ public class FileIngestionClient {
                     .build();
 
             UploadFileResponse response = stub
-                    .withDeadlineAfter(10, TimeUnit.SECONDS)
+                    .withDeadlineAfter(UPLOAD_DEADLINE_SECONDS, TimeUnit.SECONDS)
                     .uploadFile(request);
 
             return new UploadResult(filename, true, response.getMessage());

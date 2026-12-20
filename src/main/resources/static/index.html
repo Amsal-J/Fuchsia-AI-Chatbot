@@ -13,17 +13,15 @@
     <p class="brand">FuchsiaAI</p>
 
     <nav class="tabs" aria-label="Sections">
-      <!-- Tab 1: this page (file upload) -->
-      <a class="tab tab-active" href="index.html" aria-current="page">File Upload</a>
-
-      <!-- Tab 2: file review. Disabled on purpose, part of a future phase.
-           Plain text with no link and no click handler, so it does nothing. -->
-      <span class="tab tab-disabled" aria-disabled="true" title="Coming in a future phase">File Review</span>
+      <!-- Both tabs live on this one page; app.ts shows one section and hides the other -->
+      <button type="button" id="tab-upload" class="tab tab-active" aria-current="page">File Upload</button>
+      <button type="button" id="tab-review" class="tab">File Review</button>
+      <button type="button" id="tab-approved" class="tab">Approved</button>
     </nav>
   </header>
 
-  <!-- Main page section: white and light blue theme -->
-  <main class="upload-section">
+  <!-- Tab 1: upload. White and light blue theme -->
+  <main id="upload-section" class="upload-section">
     <button type="button" id="deposit-button" class="deposit-button">Deposit File</button>
 
     <!-- Fallback picker for browsers without showOpenFilePicker (Firefox, Safari).
@@ -32,6 +30,26 @@
 
     <!-- Status messages: green = file selected / uploaded, red = upload failed -->
     <ul id="status" class="status" aria-live="polite"></ul>
+  </main>
+
+  <!-- Tab 2: review the question/answer pairs the parser pulled out of each email -->
+  <main id="review-section" class="review-section" hidden>
+    <div class="review-toolbar">
+      <h1 class="review-title">Pending review</h1>
+      <button type="button" id="review-refresh" class="review-refresh">Refresh</button>
+    </div>
+    <p id="review-status" class="review-status" aria-live="polite"></p>
+    <ul id="review-list" class="review-list"></ul>
+  </main>
+
+  <!-- Tab 3: the pairs already approved, read-only (no buttons) -->
+  <main id="approved-section" class="review-section" hidden>
+    <div class="review-toolbar">
+      <h1 class="review-title">Approved pairs</h1>
+      <button type="button" id="approved-refresh" class="review-refresh">Refresh</button>
+    </div>
+    <p id="approved-status" class="review-status" aria-live="polite"></p>
+    <ul id="approved-list" class="review-list"></ul>
   </main>
 
   <script src="app.js"></script>
