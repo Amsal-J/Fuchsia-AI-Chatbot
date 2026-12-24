@@ -26,7 +26,7 @@ public final class EmbeddingClients {
         };
     }
 
-    private static String apiKey(AiSettings settings, Function<String, String> environment) {
+    static String apiKey(AiSettings settings, Function<String, String> environment) {
         String key = environment.apply(settings.apiKeyVariable());
         if (key == null || key.isBlank()) {
             throw new IllegalStateException(settings.apiKeyVariable()

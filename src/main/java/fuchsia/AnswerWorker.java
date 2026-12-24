@@ -18,8 +18,8 @@ public class AnswerWorker {
         Worker worker = factory.newWorker(Shared.ANSWER_TASK_QUEUE);
 
         worker.registerWorkflowImplementationTypes(AnswerWorkflowImpl.class);
-        worker.registerActivitiesImplementations(new AnswerActivitiesImpl(dataSource, EmbeddingClients.fromConfig(), new UnconfiguredGenerationClient()));
-
+        worker.registerActivitiesImplementations(new AnswerActivitiesImpl(
+                dataSource, EmbeddingClients.fromConfig(), GenerationClients.fromConfig()));
         factory.start();
         System.out.println("Answering worker started. Polling task queue: " + Shared.ANSWER_TASK_QUEUE);
     }
