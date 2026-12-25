@@ -103,6 +103,24 @@ services:
       temporal:
         condition: service_healthy
 
+  answer-worker:
+    build: .
+    image: fuchsia-ai-chatbot:latest
+    command: ["fuchsia.AnswerWorker"]
+    env_file:
+      - .env
+      - path: .env.ai
+        required: false
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DB_HOST: postgres
+    depends_on:
+      temporal:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   grpc-server:
     build: .
     image: fuchsia-ai-chatbot:latest
@@ -126,10 +144,12 @@ services:
     environment:
       GRPC_HOST: grpc-server
       WEB_BIND: 0.0.0.0
+      TEMPORAL_ADDRESS: temporal:7233
     ports:
       - "8080:8080"
     depends_on:
       - grpc-server
+      - temporal
     restart: unless-stopped
 
   client:
