@@ -111,11 +111,16 @@ public class AnswerActivitiesImpl implements AnswerActivities {
         recordUsage(result.tokensUsed(), generationClient.model());
 
         String text = result.text();
-        if (text == null || text.isBlank() || text.contains(AnswerPrompt.NO_ANSWER)) {
+        if (text == null || text.isBlank()) {
+            log.info("Model gave an empty reply (cut off or blocked): sending the support form");
             return AnswerReply.fallback();
-        } else {
-            return new AnswerReply(true, text.strip());
         }
+        if (text.contains(AnswerPrompt.NO_ANSWER)) {
+            log.info("Model said the pairs don't cover the question: sending the support form");
+            return AnswerReply.fallback();
+        }
+        log.info("Model answered: {} characters, {} tokens", text.strip().length(), result.tokensUsed());
+        return new AnswerReply(true, text.strip());
     }
 
     // ---------- helpers ----------
