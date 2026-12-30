@@ -33,4 +33,31 @@ class AiSettingsTest {
     void theShippedConfig_namesAProviderWithAClient() {
         assertTrue(Set.of("none", "gemini").contains(AiSettings.load().embeddingProvider()));
     }
+
+    @Test
+    void generation_isUnconfiguredByDefault() {
+        AiSettings settings = AiSettings.from(new Properties());
+
+        assertEquals("none", settings.generationProvider());
+        assertEquals("", settings.generationModel());
+        assertEquals("none", new AiSettings("gemini", "m", "AI_API_KEY").generationProvider(),
+                "the short constructor leaves generation off");
+    }
+
+    @Test
+    void generationValues_areTrimmed_andTheProviderIgnoresCase() {
+        Properties properties = new Properties();
+        properties.setProperty("generation.provider", " GEMINI ");
+        properties.setProperty("generation.model", " gemini-3.5-flash-lite ");
+
+        AiSettings settings = AiSettings.from(properties);
+
+        assertEquals("gemini", settings.generationProvider());
+        assertEquals("gemini-3.5-flash-lite", settings.generationModel());
+    }
+
+    @Test
+    void theShippedConfig_namesATextProviderWithAClient() {
+        assertTrue(Set.of("none", "gemini").contains(AiSettings.load().generationProvider()));
+    }
 }
