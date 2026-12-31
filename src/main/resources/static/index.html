@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FuchsiaAI</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="chat.css">
 </head>
 <body>
 
@@ -13,10 +14,11 @@
     <p class="brand">FuchsiaAI</p>
 
     <nav class="tabs" aria-label="Sections">
-      <!-- Both tabs live on this one page; app.ts shows one section and hides the other -->
+      <!-- All tabs live on this one page; app.ts shows one section and hides the others -->
       <button type="button" id="tab-upload" class="tab tab-active" aria-current="page">File Upload</button>
       <button type="button" id="tab-review" class="tab">File Review</button>
       <button type="button" id="tab-approved" class="tab">Approved</button>
+      <button type="button" id="tab-chat" class="tab">Chatbot</button>
     </nav>
   </header>
 
@@ -52,6 +54,10 @@
     <ul id="approved-list" class="review-list"></ul>
   </main>
 
+  <!-- Tab 4: the customer chat. chat.ts builds it inside this section -->
+  <main id="chat-section" class="review-section" hidden></main>
+
   <script src="app.js"></script>
+  <script src="chat.js"></script>
 </body>
 </html>

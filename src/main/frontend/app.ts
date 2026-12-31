@@ -111,7 +111,7 @@ async function depositFiles(files: File[]): Promise<void> {
       const line = lines[i];
 
       if (file.size > MAX_FILE_BYTES) {
-        setMessage(line, file.name + " did not upload: file is too large (max 4 MB).", "error");
+        setMessage(line, file.name + " did not upload: file is too large (max 50 MB).", "error");
         continue;
       }
 
@@ -182,7 +182,7 @@ function formatSize(bytes: number): string {
 // Tabs
 // ======================================================================
 
-type TabName = "upload" | "review" | "approved";
+type TabName = "upload" | "review" | "approved" | "chat";
 
 // Each tab: its button, its section, and what to load when it opens
 const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; onOpen?: () => Promise<void> }> = {
@@ -199,6 +199,12 @@ const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; o
     button: requireElement("tab-approved", HTMLButtonElement),
     section: requireElement("approved-section", HTMLElement),
     onOpen: () => loadApproved()
+  },
+  chat: {
+    button: requireElement("tab-chat", HTMLButtonElement),
+    section: requireElement("chat-section", HTMLElement),
+    // Puts the cursor in the chat box
+    onOpen: async () => document.querySelector<HTMLTextAreaElement>(".fc-input")?.focus()
   }
 };
 

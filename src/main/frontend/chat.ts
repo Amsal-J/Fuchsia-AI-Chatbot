@@ -84,7 +84,16 @@ function buildWidget(): void {
     form.append(row, footer);
 
     panel.append(header, messages, form);
-    document.body.append(panel, launcher);
+    // The admin page has a Chatbot tab, so the chat sits open inside it. Any other page gets the floating bubble.
+    const chatTab = document.getElementById("chat-section");
+    if (chatTab !== null) {
+        panel.classList.add("fc-in-tab");
+        panel.hidden = false;
+        close.remove(); // nothing to close: the tab buttons show and hide it
+        chatTab.append(panel);
+    } else {
+        document.body.append(panel, launcher);
+    }
 
     // ---------- behaviour ----------
     function addMessage(who: "bot" | "me", text: string): HTMLElement {
@@ -171,6 +180,6 @@ function buildWidget(): void {
 }
 
 // Only one widget, even if the script is included twice
-if (!document.querySelector(".fc-launcher")) {
+if (!document.querySelector(".fc-panel")) {
     buildWidget();
 }
