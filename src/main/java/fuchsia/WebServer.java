@@ -31,6 +31,14 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import fuchsia.grpc.ListApprovedRequest;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import java.time.Duration;
+import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * The client-facing web server. It does two jobs:
@@ -46,6 +54,8 @@ import fuchsia.grpc.ListApprovedRequest;
  *
  * Browsers can't speak gRPC directly, so this class is the translator between the two.
  * It never writes to folder1 or touches the database itself; the gRPC server does both.
+ * 
+ * 4. Backs the chat widget: POST /api/ask runs workflow 4 for one question and returns the reply.
  */
 public class WebServer {
 
@@ -66,25 +76,39 @@ public class WebServer {
             "css", "text/css; charset=utf-8",
             "js", "text/javascript; charset=utf-8");
 
-    public static void main(String[] args) throws IOException, InterruptedException {
+        public static void main(String[] args) throws IOException, InterruptedException {
         ManagedChannel channel = ManagedChannelBuilder
                 .forAddress(Shared.GRPC_HOST, Shared.GRPC_PORT)
                 .usePlaintext()
                 .build();
+        WorkflowServiceStubs temporal = Shared.connect();
+        WorkflowClient workflows = WorkflowClient.newInstance(temporal);
 
         HttpServer server = start(Shared.WEB_BIND, Shared.WEB_PORT,
                 FileIngestionServiceGrpc.newBlockingStub(channel),
-                ReviewServiceGrpc.newBlockingStub(channel));
+                ReviewServiceGrpc.newBlockingStub(channel),
+                request -> ask(workflows, request));
 
         CountDownLatch stopped = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutting down web server");
             server.stop(1);
             channel.shutdown();
+            temporal.shutdown();
             stopped.countDown();
         }));
 
         stopped.await();
+    }
+
+    /** Runs workflow 4 for one question and waits for the reply, like AnswerStarter. */
+    static AnswerReply ask(WorkflowClient workflows, AnswerRequest request) {
+        AnswerWorkflow workflow = workflows.newWorkflowStub(AnswerWorkflow.class, WorkflowOptions.newBuilder()
+                .setWorkflowId(Shared.ANSWER_WORKFLOW_ID_PREFIX + UUID.randomUUID())
+                .setTaskQueue(Shared.ANSWER_TASK_QUEUE)
+                .setWorkflowExecutionTimeout(Duration.ofMinutes(1))
+                .build());
+        return workflow.answer(request);
     }
 
     /**
@@ -100,10 +124,19 @@ public class WebServer {
     static HttpServer start(String bindAddress, int port,
                             FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub,
                             ReviewServiceGrpc.ReviewServiceBlockingStub reviewStub) throws IOException {
+        return start(bindAddress, port, stub, reviewStub, null);
+    }
+
+    /** Same, plus the chat endpoint. A null asker makes /api/ask answer 503. */
+    static HttpServer start(String bindAddress, int port,
+                            FileIngestionServiceGrpc.FileIngestionServiceBlockingStub stub,
+                            ReviewServiceGrpc.ReviewServiceBlockingStub reviewStub,
+                            Function<AnswerRequest, AnswerReply> asker) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
         server.createContext("/api/upload", exchange -> handleUpload(exchange, stub));
         server.createContext("/api/review", exchange -> handleReview(exchange, reviewStub));
         server.createContext("/api/approved", exchange -> handleApproved(exchange, reviewStub));
+        server.createContext("/api/ask", exchange -> handleAsk(exchange, asker));
         server.createContext("/", WebServer::handleStatic);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor()); // one thread per request
         server.start();
@@ -298,6 +331,79 @@ public class WebServer {
             json.add(item);
         }
         send(exchange, 200, "application/json; charset=utf-8", JSON.writeValueAsBytes(json));
+    }
+
+    // ---------- POST /api/ask (the chat widget) ----------
+
+    /** Biggest request accepted: a 300-character question fits many times over. */
+    static final int MAX_ASK_BYTES = 4096;
+
+    /** Request: {"question": "..."}. Response: {"answered": true/false, "text": "..."}, or 400 with the reason. */
+    static void handleAsk(HttpExchange exchange, Function<AnswerRequest, AnswerReply> asker) throws IOException {
+        try {
+            allowChatOrigin(exchange);
+            if ("OPTIONS".equals(exchange.getRequestMethod())) { // the browser's preflight check
+                send(exchange, 204, "text/plain; charset=utf-8", new byte[0]);
+                return;
+            }
+            if (!"POST".equals(exchange.getRequestMethod())) {
+                sendText(exchange, 405, "Only POST is allowed.");
+                return;
+            }
+            if (asker == null) {
+                sendText(exchange, 503, "the chat service is not running right now.");
+                return;
+            }
+
+            byte[] body = exchange.getRequestBody().readNBytes(MAX_ASK_BYTES + 1);
+            if (body.length > MAX_ASK_BYTES) {
+                sendText(exchange, 413, "Message is too long.");
+                return;
+            }
+
+            AnswerRequest request;
+            try {
+                JsonNode root = JSON.readTree(body);
+                JsonNode question = root == null ? null : root.path("question");
+                if (question == null || !question.isTextual()) {
+                    sendText(exchange, 400, "Missing question.");
+                    return;
+                }
+                request = AnswerRequest.of(question.asText());
+            } catch (JsonProcessingException e) {
+                sendText(exchange, 400, "Invalid request.");
+                return;
+            } catch (IllegalArgumentException e) {
+                sendText(exchange, 400, e.getMessage()); // blank or too long: shown in the chat
+                return;
+            }
+
+            AnswerReply reply;
+            try {
+                reply = asker.apply(request);
+            } catch (RuntimeException e) {
+                log.warn("Could not reach the answering workflow, sending the support form: {}", e.toString());
+                reply = AnswerReply.fallback();
+            }
+
+            Map<String, Object> json = new LinkedHashMap<>();
+            json.put("answered", reply.answered());
+            json.put("text", reply.text());
+            send(exchange, 200, "application/json; charset=utf-8", JSON.writeValueAsBytes(json));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    /** Lets only the pages in Shared.CHAT_ALLOWED_ORIGINS call /api/ask from another address. */
+    private static void allowChatOrigin(HttpExchange exchange) {
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        exchange.getResponseHeaders().add("Vary", "Origin");
+        if (origin != null && Shared.CHAT_ALLOWED_ORIGINS.contains(origin)) {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", origin);
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "POST, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+        }
     }
 
     // ---------- GET: the page itself ----------
