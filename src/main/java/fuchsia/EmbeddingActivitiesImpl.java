@@ -32,9 +32,13 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
     /** The entries' text. "id = ANY(?)" matches every id in one array parameter: one query, not ten. */
     private static final String LOAD_SQL = "SELECT question, answer, fingerprint FROM qa_entries WHERE id = ANY(?)";
 
+    /**
+     * Stores the vector only if its entry still exists: it may have been deleted while the provider was working.
+     * FOR SHARE waits for a delete that's in progress, so a deleted pair can't come back.
+     */
     private static final String STORE_SQL = "INSERT INTO qa_embeddings "
             + "(fingerprint, question, answer, embedding, model) "
-            + "VALUES (?, ?, ?, ?, ?) "
+            + "SELECT ?, ?, ?, ?, ? FROM qa_entries WHERE fingerprint = ? FOR SHARE "
             + "ON CONFLICT (fingerprint) DO NOTHING";
 
     /** Tokens spent in the last 24 hours (a rolling window, so no time-zone questions). */
@@ -158,10 +162,11 @@ public class EmbeddingActivitiesImpl implements EmbeddingActivities {
                     statement.setString(3, entry.pair().answer());
                     statement.setObject(4, new PGvector(vectors.get(i)));
                     statement.setString(5, client.model());
+                    statement.setString(6, entry.fingerprint());
                     count += statement.executeUpdate();
                 }
                 connection.commit();
-                log.info("{} new embedding(s) stored, {} duplicate(s) skipped, already embedded.", count, entries.size() - count);
+                log.info("{} new embedding(s) stored, {} skipped (already embedded or deleted meanwhile).", count, entries.size() - count);
                 return count;
             } catch (SQLException e) {
                 connection.rollback();

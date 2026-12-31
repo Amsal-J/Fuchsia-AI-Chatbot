@@ -5,6 +5,8 @@ import fuchsia.grpc.ListPendingResponse;
 import fuchsia.grpc.PendingEntry;
 import fuchsia.grpc.ApproveRequest;
 import fuchsia.grpc.ApproveResponse;
+import fuchsia.grpc.DeleteApprovedRequest;
+import fuchsia.grpc.DeleteApprovedResponse;
 import fuchsia.grpc.RejectRequest;
 import fuchsia.grpc.RejectResponse;
 import fuchsia.grpc.ReviewServiceGrpc;
@@ -23,7 +25,7 @@ import fuchsia.grpc.ListApprovedResponse;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The review tab's database work: list unprocessed pairs, approve one, reject a whole email. */
+/** The review and approved tabs' database work: list pairs, approve one, reject a whole email, delete an approved pair. */
 public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(ReviewServiceImpl.class);
@@ -37,9 +39,20 @@ public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
     private static final String APPROVE_SQL =
             "UPDATE qa_entries SET process_status = 'processed' WHERE id = ? AND process_status = 'unprocessed'";
 
-    /** Reject = the whole email goes; ON DELETE CASCADE removes all of its entries with it. */
+    /** Reject = the whole email goes; ON DELETE CASCADE removes its entries. Embeddings aren't linked, so they're deleted separately. */
     private static final String REJECT_SQL =
             "DELETE FROM documents WHERE id = (SELECT document_id FROM qa_entries WHERE id = ?) RETURNING filename";
+
+    /** Every fingerprint from the entry's email. FOR UPDATE makes workflow 3 wait, so it can't store one mid-reject. */
+    private static final String LOCK_EMAIL_SQL =
+            "SELECT fingerprint FROM qa_entries "
+            + "WHERE document_id = (SELECT document_id FROM qa_entries WHERE id = ?) FOR UPDATE";
+
+    /** Only approved pairs: pending ones are rejected in the File Review tab instead. */
+    private static final String DELETE_APPROVED_SQL =
+            "DELETE FROM qa_entries WHERE id = ? AND process_status = 'processed' RETURNING fingerprint";
+
+    private static final String DELETE_EMBEDDINGS_SQL = "DELETE FROM qa_embeddings WHERE fingerprint = ANY(?)";
 
     private final DataSource dataSource;
 
@@ -119,27 +132,83 @@ public class ReviewServiceImpl extends ReviewServiceGrpc.ReviewServiceImplBase {
             return;
         }
         String filename;
-        try (Connection connection = dataSource.getConnection();
-                PreparedStatement statement = connection.prepareStatement(REJECT_SQL)) {
-            statement.setObject(1, id);
-            try (ResultSet results = statement.executeQuery()) {
-                if (!results.next()) {
-                    notFound(responseObserver, id);
-                    return;
+        int embeddings;
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false); // all or nothing; closing without a commit undoes everything
+            List<String> fingerprints = new ArrayList<>();
+            try (PreparedStatement lock = connection.prepareStatement(LOCK_EMAIL_SQL)) {
+                lock.setObject(1, id);
+                try (ResultSet results = lock.executeQuery()) {
+                    while (results.next()) {
+                        fingerprints.add(results.getString("fingerprint"));
+                    }
                 }
-                filename = results.getString("filename");
             }
+            try (PreparedStatement statement = connection.prepareStatement(REJECT_SQL)) {
+                statement.setObject(1, id);
+                try (ResultSet results = statement.executeQuery()) {
+                    if (!results.next()) {
+                        notFound(responseObserver, id);
+                        return;
+                    }
+                    filename = results.getString("filename");
+                }
+            }
+            embeddings = deleteEmbeddings(connection, fingerprints);
+            connection.commit();
         } catch (SQLException e) {
             fail(responseObserver, "reject " + id, e);
             return;
         }
-        log.info("Rejected entry {}: deleted document {} and all its entries", id, filename);
+        log.info("Rejected entry {}: deleted document {}, all its entries and {} embedding(s)", id, filename, embeddings);
         responseObserver.onNext(RejectResponse.newBuilder()
                 .setMessage("Rejected: " + filename + " was removed. Re-upload it once the rules are fixed.").build());
         responseObserver.onCompleted();
     }
 
+    @Override
+    public void deleteApproved(DeleteApprovedRequest request, StreamObserver<DeleteApprovedResponse> responseObserver) {
+        UUID id = parseId(request.getEntryId(), responseObserver);
+        if (id == null) {
+            return;
+        }
+        int embeddings;
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false); // both rows go, or neither
+            String fingerprint;
+            // The entry goes first: workflow 3 checks that it still exists before storing a vector
+            try (PreparedStatement statement = connection.prepareStatement(DELETE_APPROVED_SQL)) {
+                statement.setObject(1, id);
+                try (ResultSet results = statement.executeQuery()) {
+                    if (!results.next()) {
+                        responseObserver.onError(Status.NOT_FOUND
+                                .withDescription("That pair was already deleted or isn't approved.").asRuntimeException());
+                        return;
+                    }
+                    fingerprint = results.getString("fingerprint");
+                }
+            }
+            embeddings = deleteEmbeddings(connection, List.of(fingerprint));
+            connection.commit();
+        } catch (SQLException e) {
+            fail(responseObserver, "delete approved " + id, e);
+            return;
+        }
+        log.info("Deleted approved entry {} and {} embedding(s)", id, embeddings);
+        responseObserver.onNext(DeleteApprovedResponse.newBuilder()
+                .setMessage("Deleted. The chatbot no longer uses this pair.").build());
+        responseObserver.onCompleted();
+    }
+
     // ---------- helpers ----------
+
+    /** Removes the vectors with these fingerprints. Returns how many there were (0 if not embedded yet). */
+    private static int deleteEmbeddings(Connection connection, List<String> fingerprints) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(DELETE_EMBEDDINGS_SQL)) {
+            statement.setArray(1, connection.createArrayOf("text", fingerprints.toArray()));
+            return statement.executeUpdate();
+        }
+    }
 
     private static UUID parseId(String raw, StreamObserver<?> responseObserver) {
         try {

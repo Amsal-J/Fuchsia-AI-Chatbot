@@ -8,6 +8,7 @@ import fuchsia.grpc.FileIngestionServiceGrpc;
 import fuchsia.grpc.ListPendingRequest;
 import fuchsia.grpc.PendingEntry;
 import fuchsia.grpc.ApproveRequest;
+import fuchsia.grpc.DeleteApprovedRequest;
 import fuchsia.grpc.RejectRequest;
 import fuchsia.grpc.ReviewServiceGrpc;
 import fuchsia.grpc.UploadFileRequest;
@@ -286,33 +287,61 @@ public class WebServer {
         }
     }
 
-    // ---------- GET /api/approved (Approved tab) ----------
+    // ---------- /api/approved (Approved tab) ----------
 
-    /** GET /api/approved -> 200 JSON in the same shape as /api/review. Read-only. */
+    /**
+     * GET  /api/approved                   -> 200 JSON in the same shape as /api/review
+     * POST /api/approved/{entryId}/delete  -> 200 text message (deletes the pair and its embedding)
+     */
     static void handleApproved(HttpExchange exchange, ReviewServiceGrpc.ReviewServiceBlockingStub stub) throws IOException {
         try {
             if (stub == null) {
                 sendText(exchange, 503, "the review service is not running right now.");
                 return;
             }
-            if (!"GET".equals(exchange.getRequestMethod())) {
-                sendText(exchange, 405, "Only GET is allowed.");
-                return;
-            }
+            String path = exchange.getRequestURI().getPath();
+            String method = exchange.getRequestMethod();
+            ReviewServiceGrpc.ReviewServiceBlockingStub timed =
+                    stub.withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS);
+
             try {
-                sendEntries(exchange, stub.withDeadlineAfter(GRPC_DEADLINE_SECONDS, TimeUnit.SECONDS)
-                        .listApproved(ListApprovedRequest.getDefaultInstance()).getEntriesList());
+                if (path.equals("/api/approved") || path.equals("/api/approved/")) {
+                    if (!"GET".equals(method)) {
+                        sendText(exchange, 405, "Only GET is allowed.");
+                        return;
+                    }
+                    sendEntries(exchange, timed.listApproved(ListApprovedRequest.getDefaultInstance()).getEntriesList());
+                    return;
+                }
+
+                String[] parts = path.split("/");   // ["", "api", "approved", id, "delete"]
+                if (parts.length != 5 || !parts[4].equals("delete")) {
+                    sendText(exchange, 404, "Not found.");
+                    return;
+                }
+                if (!"POST".equals(method)) {
+                    sendText(exchange, 405, "Only POST is allowed.");
+                    return;
+                }
+                String message = timed.deleteApproved(
+                        DeleteApprovedRequest.newBuilder().setEntryId(parts[3]).build()).getMessage();
+                log.info("Delete approved {}: {}", parts[3], message);
+                sendText(exchange, 200, message);
+
             } catch (StatusRuntimeException e) {
-                log.warn("gRPC listApproved failed: {}", e.getStatus());
-                if (e.getStatus().getCode() == io.grpc.Status.Code.UNAVAILABLE) {
-                    sendText(exchange, 503, "the review service is not running right now.");
-                } else {
-                    sendText(exchange, 500, "the approved pairs could not be loaded.");
+                log.warn("gRPC approved call failed: {}", e.getStatus());
+                String description = e.getStatus().getDescription();
+                switch (e.getStatus().getCode()) {
+                    case INVALID_ARGUMENT -> sendText(exchange, 400, description);
+                    case NOT_FOUND -> sendText(exchange, 404, description);
+                    case UNAVAILABLE -> sendText(exchange, 503, "the review service is not running right now.");
+                    case DEADLINE_EXCEEDED -> sendText(exchange, 504, "the review service timed out.");
+                    default -> sendText(exchange, 500, "the approved pairs could not be loaded or changed.");
                 }
             }
         } catch (RuntimeException e) {
             log.error("Approved request failed unexpectedly", e);
-            sendText(exchange, 500, "the approved pairs could not be loaded.");
+            sendText(exchange, 500, "the approved pairs could not be loaded or changed.");
         } finally {
             exchange.close();
         }
