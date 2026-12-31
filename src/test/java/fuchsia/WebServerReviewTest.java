@@ -196,12 +196,17 @@ class WebServerReviewTest {
     }
 
     @Test
-    void pageHasAllThreeTabs() throws Exception {
+    void pageHasAllFourTabs() throws Exception {
         String page = get("/").body();
 
-        assertTrue(page.contains("id=\"tab-review\""));
-        assertTrue(page.contains("id=\"review-section\""));
-        assertTrue(page.contains("id=\"tab-approved\""));
-        assertTrue(page.contains("id=\"approved-section\""));
+        // Each tab needs its button and its section
+        for (String tab : List.of("upload", "review", "approved", "chat")) {
+            assertTrue(page.contains("id=\"tab-" + tab + "\""), tab + " button");
+            assertTrue(page.contains("id=\"" + tab + "-section\""), tab + " section");
+        }
+
+        // The Chatbot tab is empty without these two files
+        assertTrue(page.contains("href=\"chat.css\""));
+        assertTrue(page.contains("src=\"chat.js\""));
     }
 }
