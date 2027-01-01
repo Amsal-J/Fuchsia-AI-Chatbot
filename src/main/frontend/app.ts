@@ -111,7 +111,7 @@ async function depositFiles(files: File[]): Promise<void> {
       const line = lines[i];
 
       if (file.size > MAX_FILE_BYTES) {
-        setMessage(line, file.name + " did not upload: file is too large (max 4 MB).", "error");
+        setMessage(line, file.name + " did not upload: file is too large (max 50 MB).", "error");
         continue;
       }
 
@@ -182,7 +182,7 @@ function formatSize(bytes: number): string {
 // Tabs
 // ======================================================================
 
-type TabName = "upload" | "review" | "approved";
+type TabName = "upload" | "review" | "approved" | "chat";
 
 // Each tab: its button, its section, and what to load when it opens
 const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; onOpen?: () => Promise<void> }> = {
@@ -199,6 +199,12 @@ const tabs: Record<TabName, { button: HTMLButtonElement; section: HTMLElement; o
     button: requireElement("tab-approved", HTMLButtonElement),
     section: requireElement("approved-section", HTMLElement),
     onOpen: () => loadApproved()
+  },
+  chat: {
+    button: requireElement("tab-chat", HTMLButtonElement),
+    section: requireElement("chat-section", HTMLElement),
+    // Puts the cursor in the chat box
+    onOpen: async () => document.querySelector<HTMLTextAreaElement>(".fc-input")?.focus()
   }
 };
 
@@ -265,7 +271,7 @@ async function loadReview(): Promise<void> {
   }
 }
 
-// withButtons = false for the read-only Approved tab
+// withButtons = false for the Approved tab, which adds its own delete button (renderApproved)
 function renderEntry(entry: PendingEntry, withButtons: boolean): HTMLLIElement {
   const card = document.createElement("li");
   card.className = "review-card";
@@ -366,9 +372,10 @@ async function reasonFrom(response: Response): Promise<string> {
 }
 
 // ======================================================================
-// Approved tab (read-only)
+// Approved tab
 // ======================================================================
-// GET /api/approved -> JSON list of approved pairs, same shape as /api/review
+// GET  /api/approved                  -> JSON list of approved pairs, same shape as /api/review
+// POST /api/approved/{entryId}/delete -> deletes the pair and its embedding
 
 const APPROVED_URL = "/api/approved";
 
@@ -388,7 +395,7 @@ async function loadApproved(): Promise<void> {
       return;
     }
     const entries = (await response.json()) as PendingEntry[];
-    approvedList.replaceChildren(...entries.map((entry) => renderEntry(entry, false)));
+    approvedList.replaceChildren(...entries.map(renderApproved));
     setStatus(approvedStatus, entries.length === 0
       ? "No approved pairs yet. Approve some in the File Review tab."
       : entries.length + " approved pair(s).", "ok");
@@ -397,6 +404,44 @@ async function loadApproved(): Promise<void> {
   } finally {
     approvedRefresh.disabled = false;
   }
+}
+
+// A read-only card plus a delete button
+function renderApproved(entry: PendingEntry): HTMLLIElement {
+  const card = renderEntry(entry, false);
+  const actions = document.createElement("div");
+  actions.className = "review-actions";
+  const remove = button("Delete pair", "review-reject");
+  const message = document.createElement("span");
+  message.className = "review-card-message";
+  actions.append(remove, message);
+  card.append(actions);
+
+  remove.addEventListener("click", () => {
+    if (window.confirm("Delete this pair? The chatbot will stop using it. "
+      + "To get it back, re-upload the email and approve it again.")) {
+      void deleteApproved(entry, card, remove, message);
+    }
+  });
+  return card;
+}
+
+async function deleteApproved(entry: PendingEntry, card: HTMLLIElement,
+  remove: HTMLButtonElement, message: HTMLSpanElement): Promise<void> {
+  remove.disabled = true; // no double clicks
+  try {
+    const response = await fetch(APPROVED_URL + "/" + encodeURIComponent(entry.id) + "/delete", { method: "POST" });
+    if (response.ok) {
+      card.remove();
+      setStatus(approvedStatus, "Pair deleted. " + approvedList.children.length + " approved pair(s) left.", "ok");
+      return;
+    }
+    message.textContent = await reasonFrom(response);
+  } catch {
+    message.textContent = "Could not reach the server.";
+  }
+  message.className = "review-card-message status-error";
+  remove.disabled = false;
 }
 
 function setStatus(element: HTMLParagraphElement, text: string, kind: MessageKind): void {

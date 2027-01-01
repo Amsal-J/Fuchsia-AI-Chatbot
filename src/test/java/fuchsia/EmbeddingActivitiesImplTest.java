@@ -207,6 +207,24 @@ class EmbeddingActivitiesImplTest {
     }
 
     @Test
+    void embed_doesNotStoreAPairDeletedWhileTheProviderWasWorking() throws SQLException {
+        UUID kept = approved(HOURS);
+        UUID deleted = approved(SHIPPING, 1);
+        clientAnswers = texts -> {
+            try {
+                TestDatabase.update("DELETE FROM qa_entries WHERE id = ?", deleted); // the Delete button, mid-call
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+            return texts.stream().map(EmbeddingActivitiesImplTest::vectorFor).toList();
+        };
+
+        assertEquals(1, activities.embedEntries(idsOf(kept, deleted)));
+
+        assertEquals(List.of(List.of(HOURS.question())), TestDatabase.query("SELECT question FROM qa_embeddings"));
+    }
+
+    @Test
     void embed_usesTheStoredFingerprint_soTheEntryIsNeverFoundAgain() throws SQLException {
         // A fingerprint saved under older normalizing rules: not what HOURS.fingerprint() computes today
         UUID id = insertEntry(HOURS, "fingerprint-from-older-rules", "processed", 0);

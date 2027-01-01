@@ -12,8 +12,10 @@ service ReviewService {
   rpc ListPending(ListPendingRequest) returns (ListPendingResponse);
   rpc ListApproved(ListApprovedRequest) returns (ListApprovedResponse);
   rpc Approve(ApproveRequest) returns (ApproveResponse);
-  // Deletes the whole document the entry came from (and, by cascade, all its entries).
+  // Deletes the whole document the entry came from, all its entries and their embeddings.
   rpc Reject(RejectRequest) returns (RejectResponse);
+  // Deletes one approved pair and its embedding, so the chatbot stops using it.
+  rpc DeleteApproved(DeleteApprovedRequest) returns (DeleteApprovedResponse);
 }
 
 message ListPendingRequest {}
@@ -49,5 +51,13 @@ message RejectRequest {
 }
 
 message RejectResponse {
+  string message = 1;
+}
+
+message DeleteApprovedRequest {
+  string entry_id = 1;
+}
+
+message DeleteApprovedResponse {
   string message = 1;
 }

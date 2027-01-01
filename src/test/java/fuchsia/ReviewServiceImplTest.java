@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import fuchsia.grpc.ListPendingRequest;
 import fuchsia.grpc.PendingEntry;
 import fuchsia.grpc.ApproveRequest;
+import fuchsia.grpc.DeleteApprovedRequest;
 import fuchsia.grpc.RejectRequest;
 import fuchsia.grpc.ReviewServiceGrpc;
 import io.grpc.ManagedChannel;
@@ -15,6 +16,7 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -81,6 +83,22 @@ class ReviewServiceImplTest {
 
     private static RejectRequest rejectRequest(Object entryId) {
         return RejectRequest.newBuilder().setEntryId(entryId.toString()).build();
+    }
+
+    private static DeleteApprovedRequest deleteRequest(Object entryId) {
+        return DeleteApprovedRequest.newBuilder().setEntryId(entryId.toString()).build();
+    }
+
+    /** Approves the entry and gives it an embedding, as workflow 3 would. */
+    private void approveAndEmbed(UUID entry) throws SQLException {
+        stub.approve(approveRequest(entry));
+        TestDatabase.update("INSERT INTO qa_embeddings (fingerprint, question, answer, embedding, model) "
+                + "SELECT fingerprint, question, answer, ?::vector, 'm' FROM qa_entries WHERE id = ?",
+                "[" + String.join(",", Collections.nCopies(Shared.EMBEDDING_DIMENSIONS, "0.5")) + "]", entry);
+    }
+
+    private List<Object> embeddedQuestions() throws SQLException {
+        return TestDatabase.query("SELECT question FROM qa_embeddings").stream().map(row -> row.get(0)).toList();
     }
 
     private long count(String table) throws SQLException {
@@ -219,5 +237,61 @@ class ReviewServiceImplTest {
                 () -> stub.reject(rejectRequest(UUID.randomUUID()))).getStatus().getCode());
         assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
                 () -> stub.reject(rejectRequest("not-a-uuid"))).getStatus().getCode());
+    }
+
+    @Test
+    void reject_alsoDeletesTheEmailsEmbeddings_butNotOtherEmails() throws SQLException {
+        UUID bad = insertDocument("bad.eml");
+        approveAndEmbed(insertEntry(bad, "What are your hours?", "9 to 5"));
+        UUID stillPending = insertEntry(bad, "Do you ship to Canada?", "Yes");
+        approveAndEmbed(insertEntry(insertDocument("good.eml"), "How do returns work?", "Within 30 days"));
+
+        stub.reject(rejectRequest(stillPending));
+
+        assertEquals(List.of("How do returns work?"), embeddedQuestions());
+    }
+
+    // ---------- deleteApproved ----------
+
+    @Test
+    void deleteApproved_removesThePairAndItsEmbedding_andNothingElse() throws SQLException {
+        UUID doc = insertDocument("a.eml");
+        UUID deleted = insertEntry(doc, "What are your hours?", "9 to 5");
+        UUID kept = insertEntry(doc, "Do you ship to Canada?", "Yes");
+        approveAndEmbed(deleted);
+        approveAndEmbed(kept);
+
+        stub.deleteApproved(deleteRequest(deleted));
+
+        assertEquals(List.of(kept.toString()), idsOf(approved()));
+        assertEquals(List.of("Do you ship to Canada?"), embeddedQuestions());
+        assertEquals(1, count("documents"), "the email itself stays");
+    }
+
+    @Test
+    void deleteApproved_worksBeforeThePairIsEmbedded() throws SQLException {
+        UUID entry = insertEntry(insertDocument("a.eml"), "What are your hours?", "9 to 5");
+        stub.approve(approveRequest(entry));
+
+        stub.deleteApproved(deleteRequest(entry));
+
+        assertTrue(approved().isEmpty());
+    }
+
+    @Test
+    void deleteApproved_refusesAPendingPair() throws SQLException {
+        UUID entry = insertEntry(insertDocument("a.eml"), "What are your hours?", "9 to 5");
+
+        assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
+                () -> stub.deleteApproved(deleteRequest(entry))).getStatus().getCode());
+        assertEquals(List.of(entry.toString()), idsOf(pending()));
+    }
+
+    @Test
+    void deleteApproved_unknownOrInvalidId_isRejected() {
+        assertEquals(Status.Code.NOT_FOUND, assertThrows(StatusRuntimeException.class,
+                () -> stub.deleteApproved(deleteRequest(UUID.randomUUID()))).getStatus().getCode());
+        assertEquals(Status.Code.INVALID_ARGUMENT, assertThrows(StatusRuntimeException.class,
+                () -> stub.deleteApproved(deleteRequest("not-a-uuid"))).getStatus().getCode());
     }
 }
