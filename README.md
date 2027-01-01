@@ -21,8 +21,8 @@ Chatbot tab ──POST /api/ask──▶ web server ──▶ workflow 4: find s
  
 - **Web UI** (`fuchsia.WebServer`): serves the admin page at http://localhost:8080. Browsers can't speak to the gRPC server or Temporal directly, so this server translates between them. It never touches the database itself. The page files live in `src/main/resources/static/`, and the page has four tabs:
   - **File Upload**: sends files to the gRPC server with the same `UploadFile` call the test client uses.
-  - **File Review**: approve a question/answer pair, or reject it, which deletes the whole email and every pair from it.
-  - **Approved**: the pairs already approved (read-only).
+  - **File Review**: approve a question/answer pair, or reject it, which deletes the whole email, every pair from it and their embeddings.
+  - **Approved**: the pairs already approved. **Delete pair** removes one and its embedding, so the chatbot stops using it. To get it back, re-upload the email and approve it again.
   - **Chatbot**: ask questions the way a customer would. Each one goes to `POST /api/ask`, which runs workflow 4. The chat is cleared when the page reloads.
 - **gRPC server** (`fuchsia.FileIngestionServer`): accepts file uploads and writes them to `folder1`, tagging each name with its upload time in UTC (`report.pdf` → `report_20261207T214012345.pdf`) so re-uploads of the same name are kept as separate files. Rejects invalid filenames (path separators, leading `.`, over 236 characters), empty files, and files over 50 MB.
 - **Temporal worker** (`fuchsia.IngestionWorker`): polls `folder1` every 60s and stores new files in the `documents` table.
@@ -236,7 +236,7 @@ This removes only the OS-specific files. The next build downloads the right vers
  
 Run `mvn test` from the dev container terminal, or locally if you have Java 21 and Maven installed. Tests also run automatically on every pull request via GitHub Actions.
  
-The suite (408 tests) covers:
+The suite (416 tests) covers:
 - **Temporal activities**: scanning `folder1`, storing files in the database, skipping hidden files and duplicates
 - **Temporal workflow**: polling interval, retries, failure recovery, continue-as-new (uses Temporal's time-skipping test server)
 - **Filename validation**: allowed names, boundaries, path traversal attempts
@@ -245,7 +245,7 @@ The suite (408 tests) covers:
 - **gRPC client**: success and failure results, client-side size check
 - **Handoff**: files uploaded via gRPC are found and stored by the Temporal sync
 - **Web server**: serving the page and its four tabs, forwarding uploads to gRPC, and turning gRPC errors (duplicate, invalid name, empty, too large, server down) into HTTP errors the page shows in red
-- **Review**: listing pending and approved pairs, approving one pair, rejecting a whole email, and the web endpoints in front of them
+- **Review**: listing pending and approved pairs, approving one pair, rejecting a whole email, deleting an approved pair, removing embeddings along with their pairs, and the web endpoints in front of them
 - **Chat endpoint**: `/api/ask` replies, refused questions (blank, too long, broken), the support form when the workflow fails, and which pages may call it
 - **Answering**: finding the closest pairs above the similarity cutoff, the rules given to the model, falling back to the support form, usage and the daily token cap; the answering workflow's retries and failure handling. A fake model stands in for the AI provider
 - **Database**: the tables and every rule in them (DatabaseTest), against a throwaway Postgres started by Testcontainers. Docker must be running.

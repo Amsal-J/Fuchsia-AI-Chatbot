@@ -10,6 +10,8 @@ import fuchsia.grpc.ListPendingResponse;
 import fuchsia.grpc.PendingEntry;
 import fuchsia.grpc.ApproveRequest;
 import fuchsia.grpc.ApproveResponse;
+import fuchsia.grpc.DeleteApprovedRequest;
+import fuchsia.grpc.DeleteApprovedResponse;
 import fuchsia.grpc.RejectRequest;
 import fuchsia.grpc.RejectResponse;
 import fuchsia.grpc.ReviewServiceGrpc;
@@ -79,6 +81,17 @@ class WebServerReviewTest {
                 return;
             }
             out.onNext(RejectResponse.newBuilder().setMessage("Rejected: a.eml was removed.").build());
+            out.onCompleted();
+        }
+
+        @Override
+        public void deleteApproved(DeleteApprovedRequest request, StreamObserver<DeleteApprovedResponse> out) {
+            calls.add("delete:" + request.getEntryId());
+            if (failWith != null) {
+                out.onError(failWith.asRuntimeException());
+                return;
+            }
+            out.onNext(DeleteApprovedResponse.newBuilder().setMessage("Deleted.").build());
             out.onCompleted();
         }
     }
@@ -191,8 +204,32 @@ class WebServerReviewTest {
     }
 
     @Test
-    void approved_isReadOnly() throws Exception {
+    void approved_wrongMethodsAndUnknownActions_areRefused() throws Exception {
         assertEquals(405, post("/api/approved").statusCode());
+        assertEquals(405, get("/api/approved/entry-9/delete").statusCode());
+        assertEquals(404, post("/api/approved/entry-9/approve").statusCode());
+        assertEquals(404, post("/api/approved/entry-9").statusCode());
+        assertTrue(fake.calls.isEmpty(), "nothing should reach gRPC");
+    }
+
+    @Test
+    void deleteApproved_isForwardedWithTheEntryId() throws Exception {
+        HttpResponse<String> response = post("/api/approved/entry-9/delete");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("Deleted.", response.body());
+        assertEquals(List.of("delete:entry-9"), fake.calls);
+    }
+
+    @Test
+    void deleteApproved_grpcErrors_becomeMatchingHttpStatuses() throws Exception {
+        fake.failWith = Status.NOT_FOUND.withDescription("That pair was already deleted or isn't approved.");
+        assertEquals(404, post("/api/approved/entry-9/delete").statusCode());
+
+        fake.failWith = Status.INTERNAL.withDescription("secret SQL details");
+        HttpResponse<String> internal = post("/api/approved/entry-9/delete");
+        assertEquals(500, internal.statusCode());
+        assertFalse(internal.body().contains("SQL"), "server details stay out of the page");
     }
 
     @Test
